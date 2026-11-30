@@ -2,6 +2,15 @@
 
 <!-- version list -->
 
+## v0.4.0 (2026-11-30)
+
+### Features
+
+- Rbs3 backup forgets, prunes on schedule and checks, keeping state.json
+  ([#5](https://github.com/skj-skj/resticbackups3/pull/5),
+  [`b278ce0`](https://github.com/skj-skj/resticbackups3/commit/b278ce08fe1d88d0d7f5aa7a7c6449f08a435a71))
+
+
 ## v0.3.0 (2026-11-30)
 
 ### Features
