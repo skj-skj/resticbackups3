@@ -9,10 +9,30 @@ from pathlib import Path
 
 import pytest
 
-from resticbackups3 import __version__, cli, profile
+from resticbackups3 import __version__, cli, profile, validate
 from resticbackups3.tests.conftest import FakePrompter
 
 REPO = "s3:https://acct.r2.cloudflarestorage.com/bucket"
+
+
+class Checks:
+    """Stands in for validate.run_all: the checks have their own tests; here they pass unless a
+    test says otherwise, and `ran` tells whether init got that far."""
+
+    def __init__(self) -> None:
+        self.result = True
+        self.ran = False
+
+    def __call__(self, *a: object, **k: object) -> bool:
+        self.ran = True
+        return self.result
+
+
+@pytest.fixture(autouse=True)
+def checks(monkeypatch: pytest.MonkeyPatch) -> Checks:
+    fake = Checks()
+    monkeypatch.setattr(validate, "run_all", fake)
+    return fake
 
 
 def _env_file(tmp_path: Path, extra: str = "") -> Path:
@@ -28,6 +48,18 @@ def _config_file(tmp_path: Path) -> Path:
     f = tmp_path / "in.toml"
     f.write_text('[backup]\nsources = ["/srv/data"]\n[retention]\nkeep_daily = 3\n')
     return f
+
+
+def _init_args(tmp_path: Path, *extra: str) -> list[str]:
+    return [
+        "init",
+        "demo",
+        "--env-file",
+        str(_env_file(tmp_path)),
+        "--config",
+        str(_config_file(tmp_path)),
+        *extra,
+    ]
 
 
 def test_version(capsys: pytest.CaptureFixture[str]) -> None:
@@ -96,14 +128,7 @@ def test_init_from_files_without_tty(tmp_path: Path, rbs3_root: Path) -> None:
 
 
 def test_init_refuses_existing_profile(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    args = [
-        "init",
-        "demo",
-        "--env-file",
-        str(_env_file(tmp_path)),
-        "--config",
-        str(_config_file(tmp_path)),
-    ]
+    args = _init_args(tmp_path)
     assert cli.main(args, prompter=FakePrompter([], interactive=False)) == 0
     assert cli.main(args, prompter=FakePrompter([], interactive=False)) == 1
     assert "already exists" in capsys.readouterr().err
@@ -175,36 +200,22 @@ def test_init_bad_config_saves_nothing(tmp_path: Path, capsys: pytest.CaptureFix
     assert not profile.exists("demo")
 
 
-def test_init_asks_before_saving_on_tty(tmp_path: Path) -> None:
-    p = FakePrompter([("Save this profile", False)])
+def test_init_asks_before_checking_and_saving_on_tty(tmp_path: Path, checks: Checks) -> None:
+    p = FakePrompter([("save this profile", False)])
     rc = cli.main(
-        [
-            "init",
-            "demo",
-            "--env-file",
-            str(_env_file(tmp_path)),
-            "--config",
-            str(_config_file(tmp_path)),
-        ],
+        _init_args(tmp_path),
         prompter=p,
     )
     p.done()
     assert rc == cli.EXIT_CANCELLED  # the user said no: not a failure
     assert not profile.exists("demo")
+    assert not checks.ran  # so no repository was created either
 
 
 def test_init_yes_skips_the_question(tmp_path: Path) -> None:
     p = FakePrompter([])
     rc = cli.main(
-        [
-            "init",
-            "demo",
-            "--yes",
-            "--env-file",
-            str(_env_file(tmp_path)),
-            "--config",
-            str(_config_file(tmp_path)),
-        ],
+        _init_args(tmp_path, "--yes"),
         prompter=p,
     )
     assert rc == 0
@@ -236,7 +247,7 @@ def test_init_fully_interactive(rbs3_root: Path) -> None:
             ("mail on", ""),
             ("restore --test", ""),
             ("too old", False),
-            ("Save this profile", True),
+            ("save this profile", True),
         ]
     )
     assert cli.main(["init", "demo"], prompter=p) == 0
@@ -359,3 +370,22 @@ def test_bad_port_is_an_error_not_a_traceback(
     )
     assert rc == 1
     assert "SMTP_PORT must be a port number" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("yes", [False, True])
+def test_failed_checks_save_nothing_without_a_tty(
+    tmp_path: Path, checks: Checks, capsys: pytest.CaptureFixture[str], yes: bool
+) -> None:
+    checks.result = False
+    args = _init_args(tmp_path, *(["--yes"] if yes else []))
+    assert cli.main(args, prompter=FakePrompter([], interactive=False)) == 1
+    assert "checks failed, nothing saved" in capsys.readouterr().err
+    assert not profile.exists("demo")
+
+
+def test_failed_checks_can_be_saved_anyway_on_a_tty(tmp_path: Path, checks: Checks) -> None:
+    checks.result = False
+    p = FakePrompter([("save this profile", True), ("Save the profile anyway", True)])
+    assert cli.main(_init_args(tmp_path), prompter=p) == 0
+    p.done()
+    assert profile.exists("demo")

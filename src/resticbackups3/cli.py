@@ -10,7 +10,7 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
-from resticbackups3 import __version__, config, creds, profile, ui
+from resticbackups3 import __version__, config, creds, profile, ui, validate
 from resticbackups3.errors import Rbs3Error
 from resticbackups3.ui import Prompter, TerminalPrompter
 from resticbackups3.utils import bullet_list
@@ -67,7 +67,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     init.add_argument("profile")
     init.add_argument("--config", type=Path, metavar="FILE", help="settings from this TOML file")
-    init.add_argument("--yes", action="store_true", help="do not ask before saving")
+    init.add_argument(
+        "--yes",
+        action="store_true",
+        help="accept every default answer: create a missing repository, save without asking",
+    )
     _add_cred_source(init)
     return p
 
@@ -162,10 +166,21 @@ def cmd_init(args: argparse.Namespace, prompter: Prompter) -> int:
     for w in config.warnings(cfg):
         ui.warn(w)
 
+    # Asked before the checks: they may create the repository, which a "no" here must not leave.
     _print_summary(name, values, cfg)
-    if not args.yes and prompter.interactive and not prompter.confirm("Save this profile?", True):
+    if (
+        not args.yes
+        and prompter.interactive
+        and not prompter.confirm("Check and save this profile?", True)
+    ):
         ui.info("Nothing saved.")
         return EXIT_CANCELLED
+
+    ui.info("\nChecking the profile:")
+    if not validate.run_all(values, name, prompter, yes=args.yes) and not ui.decide(
+        prompter, "Some checks failed. Save the profile anyway?", default=False, yes=args.yes
+    ):
+        raise Rbs3Error("checks failed, nothing saved; fix the problems above and run init again")
 
     p = profile.save(
         name,

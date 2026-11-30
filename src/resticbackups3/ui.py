@@ -10,6 +10,7 @@ from typing import Protocol
 
 from rich.console import Console
 from rich.markup import escape
+from rich.panel import Panel
 from rich.prompt import Confirm, Prompt
 
 out = Console(soft_wrap=True)  # long paths stay whole, so they can be copied
@@ -22,6 +23,25 @@ def info(msg: str) -> None:
 
 def ok(msg: str) -> None:
     out.print(f"[green]✔[/green] {escape(msg)}", highlight=False)
+
+
+def fail(msg: str) -> None:
+    out.print(f"[red]✖[/red] {escape(msg)}", highlight=False)
+
+
+def skip(msg: str) -> None:
+    out.print(f"[dim]-[/dim] {escape(msg)}", highlight=False)
+
+
+def check(passed: bool, title: str, detail: str = "") -> None:
+    """One line of a check list: ✔ or ✖, the title, and the reason when there is one."""
+    (ok if passed else fail)(f"{title}: {detail}" if detail else title)
+
+
+def alert(msg: str) -> None:
+    """A warning that must not be missed, in a box."""
+    # soft_wrap off here: the consoles keep long lines whole, which would cut the box's text.
+    err.print(Panel(escape(msg), title="important", border_style="bold yellow"), soft_wrap=False)
 
 
 def warn(msg: str) -> None:
@@ -67,3 +87,12 @@ class TerminalPrompter:
 
     def confirm(self, question: str, default: bool) -> bool:
         return Confirm.ask(escape(question), default=default, console=out)
+
+
+def decide(prompter: Prompter, question: str, *, default: bool, yes: bool) -> bool:
+    """`default` under --yes, the answer on a terminal, otherwise False: no one to ask."""
+    if yes:
+        return default
+    if prompter.interactive:
+        return prompter.confirm(question, default=default)
+    return False
