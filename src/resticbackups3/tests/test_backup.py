@@ -2,14 +2,16 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import time
 import tomllib
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from resticbackups3 import backup, cli, config, creds, lock, paths, profile, restic
+from resticbackups3 import backup, cli, config, creds, lock, paths, profile, restic, state
 from resticbackups3.config import Backup
 from resticbackups3.errors import Rbs3Error
 from resticbackups3.tests.conftest import FakeRestic
@@ -55,12 +57,21 @@ def _fatal(message: str, code: int = 1) -> str:
 
 
 def make_profile(tmp_path: Path, extra_toml: str = "", name: str = "demo") -> paths.ProfilePaths:
+    """A profile whose sources exist. Prune is due on any day, so runs never depend on today.
+
+    `extra_toml` is merged key by key into each section, so a `[maintenance]` in it keeps
+    `prune_weekday = ""` unless it sets that key itself.
+    """
     src = tmp_path / "src"
     src.mkdir(exist_ok=True)
-    cfg = config.parse(
-        {"backup": {"sources": [str(src)]}, "report": {"log_keep_days": 30}}
-        | tomllib.loads(extra_toml)
-    )
+    data: dict[str, dict[str, Any]] = {
+        "backup": {"sources": [str(src)]},
+        "maintenance": {"prune_weekday": ""},
+        "report": {"log_keep_days": 30},
+    }
+    for section, values in tomllib.loads(extra_toml).items():
+        data[section] = data.get(section, {}) | values
+    cfg = config.parse(data)
     return profile.save(name, profile.render_env(VALUES, creds.KEY_NAMES), config.render(cfg, name))
 
 
@@ -104,7 +115,7 @@ def test_excludes_escape_glob_characters_in_the_source() -> None:
 def test_backup_args() -> None:
     b = Backup(sources=["/srv/a"], exclude=["x"], one_file_system=True, extra_args=["--quiet"])
     assert backup.backup_args(b, "demo", dry_run=True) == [
-        *("backup", "--json", "--tag", "rbs3", "--tag", "profile:demo"),
+        *("backup", "--json", "--retry-lock", "2m", "--tag", "rbs3", "--tag", "profile:demo"),
         *("--exclude-caches", "--one-file-system", "--dry-run", "--exclude", "/srv/a/x"),
         *("--quiet", "--", "/srv/a"),
     ]
@@ -155,13 +166,15 @@ def test_unreadable_warning_without_items_uses_restics_words() -> None:
 def test_ok_run(tmp_path: Path, restic_ok: FakeRestic, capsys: pytest.CaptureFixture[str]) -> None:
     p = make_profile(tmp_path)
     assert cli.main(["backup", "demo"]) == 0
-    assert _commands(restic_ok) == ["unlock", "cat", "backup", "stats", "stats", "snapshots"]
+    assert _commands(restic_ok) == [
+        *("unlock", "cat", "backup", "forget", "prune", "check", "stats", "stats", "snapshots")
+    ]
     assert all(c["env"]["RESTIC_PASSWORD"] == PASSWORD for c in restic_ok.calls)
     out = capsys.readouterr().out
     assert "[OK] rbs3 demo backup" in out
     assert "Snapshots (profile:demo)  3" in out
     log = _only_log(p)
-    assert "$ restic backup --json --tag rbs3 --tag profile:demo" in log
+    assert "$ restic backup --json --retry-lock 2m --tag rbs3 --tag profile:demo" in log
     assert "[OK] rbs3 demo backup" in log
     assert oct((p.log / "backup").stat().st_mode & 0o777) == "0o750"
 
@@ -232,7 +245,8 @@ def test_backup_failure(
     restic_ok.answer("backup", rc=11, stderr=_fatal("Fatal: repository is already locked", 11))
     assert cli.main(["backup", "demo"]) == 1
     err = capsys.readouterr().err
-    assert "restic backup failed (exit 11): Fatal: repository is already locked" in err
+    held = "another restic run still held the lock after 2m: repository is already locked"
+    assert f"restic backup failed (exit 11): {held}" in err
     assert "repository is already locked" in _only_log(p)
     assert "[FAILED] rbs3 demo backup" in err  # the summary of a failure goes to stderr
     assert "stats" not in _commands(restic_ok)
@@ -362,3 +376,178 @@ def test_missing_restic_is_a_failure(tmp_path: Path) -> None:
     p = make_profile(tmp_path)
     assert cli.main(["backup", "demo"]) == 1
     assert "restic is not installed" in _only_log(p)
+
+
+# --- maintenance and state.json ------------------------------------------------------------------
+
+
+def _state(p: paths.ProfilePaths) -> state.State:
+    return state.load(p.state_file)
+
+
+def _statuses(p: paths.ProfilePaths) -> dict[str, str]:
+    return {kind: record.status for kind, record in _state(p).records.items()}
+
+
+def test_maintenance_runs_and_is_recorded(
+    tmp_path: Path, restic_ok: FakeRestic, capsys: pytest.CaptureFixture[str]
+) -> None:
+    p = make_profile(tmp_path)
+    groups = [{"keep": [{}, {}], "remove": [{}]}]
+    restic_ok.answer("forget", stdout=json.dumps(groups))
+    assert cli.main(["backup", "demo"]) == 0
+    assert _statuses(p) == {"backup": "OK", "prune": "OK", "check": "OK"}
+    st = _state(p)  # all dated by the run's start (see maintenance.maintain)
+    assert st.last_at(state.PRUNE) == st.last_at(state.CHECK) == st.last_at(state.BACKUP)
+    out = capsys.readouterr().out
+    assert "Maintenance:\n  Forget  kept 2, removed 1\n  Prune   done in 0s\n" in out
+    assert "  Check   passed, 5% of the data read, in 0s\n" in out
+    assert "$ restic check --retry-lock 2m --read-data-subset 5%" in _only_log(p)
+
+
+def test_second_run_skips_the_prune(tmp_path: Path, restic_ok: FakeRestic) -> None:
+    p = make_profile(tmp_path)  # prune_interval_days = 7
+    assert cli.main(["backup", "demo"]) == 0
+    pruned_at = _state(p).last_at(state.PRUNE)
+    assert cli.main(["backup", "demo"]) == 0
+    assert _commands(restic_ok).count("prune") == 1
+    assert _commands(restic_ok).count("forget") == 2  # forget runs every time
+    assert _state(p).last_at(state.PRUNE) == pruned_at
+    logs = [f.read_text() for f in (p.log / "backup").glob("*.txt")]
+    assert sum("Prune   not due: last prune" in text for text in logs) == 1
+
+
+def test_forget_failure_stops_the_maintenance(tmp_path: Path, restic_ok: FakeRestic) -> None:
+    p = make_profile(tmp_path)
+    restic_ok.answer("forget", rc=11, stderr="Fatal: unable to create lock\n")
+    assert cli.main(["backup", "demo"]) == 1
+    assert "prune" not in _commands(restic_ok)
+    assert "stats" in _commands(restic_ok)  # the snapshot is still described
+    assert "restic forget failed (exit 11: Fatal: unable to create lock)" in _only_log(p)
+    assert _statuses(p) == {"backup": "FAILED"}
+
+
+def test_failed_prune_is_not_recorded(tmp_path: Path, restic_ok: FakeRestic) -> None:
+    p = make_profile(tmp_path)
+    restic_ok.answer("prune", rc=1, stderr="Fatal: boom\n")
+    assert cli.main(["backup", "demo"]) == 1
+    assert "check" not in _commands(restic_ok)
+    assert _statuses(p) == {"backup": "FAILED"}  # so the next run tries the prune again
+    assert "Prune   FAILED" in _only_log(p)
+
+
+def test_failed_check_is_recorded(tmp_path: Path, restic_ok: FakeRestic) -> None:
+    p = make_profile(tmp_path)
+    restic_ok.answer("check", rc=1, stderr="Fatal: repository contains errors\n")
+    assert cli.main(["backup", "demo"]) == 1
+    assert _statuses(p) == {"backup": "FAILED", "prune": "OK", "check": "FAILED"}
+    assert "restic check failed (exit 1: Fatal: repository contains errors)" in _only_log(p)
+
+
+def test_prune_and_check_have_a_long_time_limit(
+    tmp_path: Path, restic_ok: FakeRestic, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    make_profile(tmp_path)
+    timeouts: dict[str, float] = {}
+    real_run = restic.run
+
+    def record(args: list[str], values: Any = None, timeout: float = 30) -> restic.Result:
+        timeouts[args[0]] = timeout
+        return real_run(args, values, timeout)
+
+    monkeypatch.setattr(restic, "run", record)
+    assert cli.main(["backup", "demo"]) == 0
+    assert timeouts["prune"] == timeouts["check"] == restic.LONG_TIMEOUT == 12 * 3600
+    assert timeouts["forget"] == restic.REPO_TIMEOUT
+
+
+def test_dry_run_leaves_the_state_alone(tmp_path: Path, restic_ok: FakeRestic) -> None:
+    p = make_profile(tmp_path)
+    assert cli.main(["backup", "demo", "--dry-run"]) == 0
+    assert not p.state_file.exists()
+    assert "forget" not in _commands(restic_ok)
+
+
+def test_dry_run_does_not_read_the_state(tmp_path: Path, restic_ok: FakeRestic) -> None:
+    p = make_profile(tmp_path)
+    p.state_file.write_text("{")
+    assert cli.main(["backup", "demo", "--dry-run"]) == 0  # no "damaged" warning: never read
+    assert p.state_file.read_text() == "{"
+
+
+def test_damaged_state_is_a_warning(tmp_path: Path, restic_ok: FakeRestic) -> None:
+    p = make_profile(tmp_path)
+    p.state_file.write_text("{")
+    assert cli.main(["backup", "demo"]) == 3
+    assert "is damaged" in _only_log(p)
+    assert _statuses(p) == {"backup": "WARNING", "prune": "OK", "check": "OK"}  # rewritten
+
+
+def test_failed_backup_is_recorded(tmp_path: Path, restic_ok: FakeRestic) -> None:
+    p = make_profile(tmp_path)
+    restic_ok.answer("backup", rc=1, stderr=_fatal("Fatal: boom"))
+    assert cli.main(["backup", "demo"]) == 1
+    assert "forget" not in _commands(restic_ok)
+    assert _statuses(p) == {"backup": "FAILED"}
+
+
+def test_a_prune_dated_in_the_future_is_not_counted(tmp_path: Path, restic_ok: FakeRestic) -> None:
+    p = make_profile(tmp_path)
+    st = state.State()
+    st.record(state.PRUNE, datetime.now().astimezone() + timedelta(days=400), "OK")
+    state.save(p.state_file, st)
+    assert cli.main(["backup", "demo"]) == 3
+    assert "prune" in _commands(restic_ok)
+    assert "after today: the clock was wrong" in _only_log(p)
+    pruned_at = _state(p).last_at(state.PRUNE)
+    assert pruned_at is not None and pruned_at <= datetime.now().astimezone()  # fixed for good
+
+
+def test_prune_timeout_is_a_failure(
+    tmp_path: Path, restic_ok: FakeRestic, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    p = make_profile(tmp_path)
+    real_run = restic.run
+
+    def run(args: list[str], values: Any = None, timeout: float = 30) -> restic.Result:
+        if args[0] == "prune":
+            raise Rbs3Error("`restic prune` did not finish within 5 seconds")
+        return real_run(args, values, timeout)
+
+    monkeypatch.setattr(restic, "run", run)
+    assert cli.main(["backup", "demo"]) == 1
+    log = _only_log(p)
+    assert "restic prune failed (`restic prune` did not finish within 5 seconds)" in log
+    assert "Prune   FAILED" in log
+    assert _statuses(p) == {"backup": "FAILED"}
+
+
+def test_ctrl_c_during_check_keeps_the_prune(
+    tmp_path: Path, restic_ok: FakeRestic, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    p = make_profile(tmp_path)
+    real_run = restic.run
+
+    def run(args: list[str], values: Any = None, timeout: float = 30) -> restic.Result:
+        if args[0] == "check":
+            raise KeyboardInterrupt
+        return real_run(args, values, timeout)
+
+    monkeypatch.setattr(restic, "run", run)
+    assert cli.main(["backup", "demo"]) == cli.EXIT_CANCELLED
+    assert _statuses(p) == {"backup": "FAILED", "prune": "OK"}  # the prune finished: counted
+
+
+def test_removed_state_dir_is_made_again(tmp_path: Path, restic_ok: FakeRestic) -> None:
+    p = make_profile(tmp_path)
+    shutil.rmtree(p.state)
+    assert cli.main(["backup", "demo"]) == 0
+    assert _statuses(p) == {"backup": "OK", "prune": "OK", "check": "OK"}
+    assert oct(p.state.stat().st_mode & 0o777) == "0o755"
+
+
+def test_unsaveable_state_is_a_warning(tmp_path: Path, restic_ok: FakeRestic) -> None:
+    p = make_profile(tmp_path)
+    p.state_file.mkdir()  # a directory where the file should be
+    assert cli.main(["backup", "demo"]) == 3
+    assert f"could not save {p.state_file}" in _only_log(p)

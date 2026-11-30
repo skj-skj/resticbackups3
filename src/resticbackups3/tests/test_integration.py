@@ -20,7 +20,7 @@ from pathlib import Path
 
 import pytest
 
-from resticbackups3 import cli, profile, restic, s3probe, validate
+from resticbackups3 import cli, paths, profile, restic, s3probe, state, validate
 from resticbackups3.tests.conftest import FakePrompter
 
 IT = {k: os.environ.get(f"RBS3_IT_{k}", "") for k in ("ENDPOINT", "BUCKET", "KEY", "SECRET")}
@@ -95,11 +95,14 @@ def test_init_end_to_end(values: dict[str, str], tmp_path: Path) -> None:
     assert profile.exists("it")
 
 
-def _init_profile(values: dict[str, str], tmp_path: Path, sources: list[Path]) -> None:
+def _init_profile(
+    values: dict[str, str], tmp_path: Path, sources: list[Path], extra_toml: str = ""
+) -> None:
     env = tmp_path / "in.env"
     env.write_text("".join(f"{k}={v}\n" for k, v in values.items()))
     toml = tmp_path / "in.toml"
-    toml.write_text(f"[backup]\nsources = {[str(s) for s in sources]!r}\n".replace("'", '"'))
+    backup = f"[backup]\nsources = {[str(s) for s in sources]!r}\n".replace("'", '"')
+    toml.write_text(backup + extra_toml)
     args = ["init", "it", "--yes", "--env-file", str(env), "--config", str(toml)]
     assert cli.main(args, prompter=FakePrompter([], interactive=False)) == 0
 
@@ -115,6 +118,24 @@ def test_backup_end_to_end(values: dict[str, str], tmp_path: Path) -> None:
     assert cli.main(["backup", "it", "--dry-run", "--silent"]) in CLEAN_BACKUP
     r = restic.run(["snapshots", "--json"], values, timeout=120)
     assert len(json.loads(r.stdout)) == 1  # a dry run makes no snapshot
+
+
+def test_maintenance_end_to_end(values: dict[str, str], tmp_path: Path) -> None:
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "a.txt").write_text("hello")
+    keep_one = "[retention]\nkeep_daily = 1\nkeep_weekly = 0\nkeep_monthly = 0\n"
+    _init_profile(values, tmp_path, [src], keep_one + '[maintenance]\nprune_weekday = ""\n')
+    for text in ("one", "two"):
+        (src / "a.txt").write_text(text)
+        assert cli.main(["backup", "it", "--silent"]) in CLEAN_BACKUP
+    r = restic.run(["snapshots", "--json", "--tag", "profile:it"], values, timeout=120)
+    assert len(json.loads(r.stdout)) == 1  # keep_daily = 1: the first run's snapshot is gone
+    st = state.load(paths.profile_paths("it").state_file)
+    assert {k: v.status for k, v in st.records.items() if k != state.BACKUP} == {
+        "prune": "OK",
+        "check": "OK",
+    }
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root can read every file")

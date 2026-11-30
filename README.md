@@ -9,8 +9,8 @@ rbs3 backup <profile> --mail
 rbs3 cronjob <profile> "0 4 * * *" --mail --silent
 ```
 
-**Status: early development.** `rbs3 init` and `rbs3 backup` work; retention, email reports,
-restore and cron come next.
+**Status: early development.** `rbs3 init` and `rbs3 backup` (with retention, prune and check)
+work; email reports, restore and cron come next.
 
 ## Create a profile
 
@@ -62,7 +62,27 @@ pattern is rooted at each source (`thumbs` skips `<source>/thumbs`, `**/*.tmp` a
 in it); an absolute one is used as-is. If `[freshness_check]` is set, a stale or missing matching
 file is reported as a warning.
 
-- `--silent` prints nothing but errors; `--dry-run` shows what would be uploaded.
+After each backup rbs3 maintains the repository:
+
+- `restic forget` with the `[retention]` keep-* values runs every time. It looks at the
+  profile's snapshots only (`--tag profile:<profile>`) as one group, so a new hostname or a
+  changed source list does not start a separate retention series.
+- `restic prune` runs only on a prune day: today is `maintenance.prune_weekday` (`""` = any day)
+  **and** at least `prune_interval_days` calendar days have passed since the last successful
+  prune (`0` = no minimum). With the defaults (`sun`, 7) that is every Sunday; a missed Sunday
+  waits for the next one.
+- `restic check --read-data-subset <check_subset>` runs right after each prune.
+- backup, forget, prune and check each wait up to 2 minutes for a lock held by another restic
+  run (a backup or prune of another profile in the same repository, a manual `restic` command).
+- prune and check are stopped after 12 hours, so a hung one cannot hold the profile's lock (and
+  block every later run) for ever. restic is stopped as Ctrl+C would, so it removes its lock.
+- A failed forget, prune or check makes the run FAILED. A failed prune is retried on the next
+  run. A last prune dated after today (a wrong clock) is not counted, with a warning.
+- The last backup, prune and check (time and result) are kept in
+  `/var/lib/resticbackups3/<profile>/state.json`.
+
+- `--silent` prints nothing but errors; `--dry-run` shows what would be uploaded, and runs no
+  maintenance.
 - Each run writes `/var/log/resticbackups3/<profile>/backup/<time>.txt`, with secrets replaced
   by `***`. Logs older than `report.log_keep_days` are removed.
 - Only one run per profile at a time: a second one exits at once.

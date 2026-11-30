@@ -59,6 +59,10 @@ class ProfilePaths:
         return self.etc / "config.toml"
 
     @property
+    def state_file(self) -> Path:
+        return self.state / "state.json"
+
+    @property
     def lock(self) -> Path:
         return lock_dir() / f"rbs3-{self.name}.lock"
 

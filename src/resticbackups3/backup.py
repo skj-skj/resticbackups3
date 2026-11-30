@@ -1,7 +1,8 @@
-"""`rbs3 backup <profile>`: lock, pre-flight, freshness check, `restic backup`, stats, report.
+"""`rbs3 backup <profile>`: lock, pre-flight, freshness check, `restic backup`, maintenance
+(forget, prune, check), stats, state.json, report.
 
-Every step goes through a `Run`, which shows it on the console, writes it to the log file and
-records it in the Report, so the three never disagree.
+Every step goes through a `Run` (runner.py), which shows it on the console, writes it to the log
+file and records it in the Report, so the three never disagree.
 """
 
 from __future__ import annotations
@@ -14,7 +15,19 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from resticbackups3 import config, creds, freshness, lock, paths, profile, restic, runlog, ui
+from resticbackups3 import (
+    config,
+    creds,
+    freshness,
+    lock,
+    maintenance,
+    paths,
+    profile,
+    restic,
+    runlog,
+    state,
+    ui,
+)
 from resticbackups3.config import Config
 from resticbackups3.errors import Rbs3Error
 from resticbackups3.report import (
@@ -27,15 +40,12 @@ from resticbackups3.report import (
     short_id,
     zone,
 )
+from resticbackups3.runner import Run
+from resticbackups3.state import State
 from resticbackups3.utils import bullet_list
 
 KIND = "backup"
-TAG = "rbs3"
 EXIT_LOCKED = 75  # EX_TEMPFAIL: another run of this profile holds the lock
-
-
-def profile_tag(name: str) -> str:
-    return f"profile:{name}"
 
 
 def secrets_of(values: Mapping[str, str]) -> list[str]:
@@ -67,7 +77,8 @@ def exclude_patterns(cfg: config.Backup) -> list[str]:
 
 
 def backup_args(cfg: config.Backup, name: str, *, dry_run: bool) -> list[str]:
-    args = ["backup", "--json", "--tag", TAG, "--tag", profile_tag(name)]
+    args = ["backup", "--json", "--retry-lock", restic.RETRY_LOCK]
+    args += ["--tag", profile.TAG, "--tag", profile.snapshot_tag(name)]
     if cfg.exclude_caches:
         args.append("--exclude-caches")
     if cfg.one_file_system:
@@ -117,69 +128,6 @@ def summary_rows(s: Mapping[str, Any], *, dry_run: bool) -> list[tuple[str, str]
     ]
 
 
-# --- one run -------------------------------------------------------------------------------------
-
-
-@dataclass
-class Run:
-    """Console + log + report for one run."""
-
-    report: Report
-    log: runlog.RunLog
-    values: Mapping[str, str]
-
-    # Console, log and report all get the redacted text: restic's output may quote a secret.
-
-    def step(self, msg: str) -> None:
-        ui.info(self.log.redact(msg))
-        self.log.line(msg)
-
-    def warn(self, msg: str) -> None:
-        msg = self.log.redact(msg)
-        ui.warn(msg)
-        self.log.line(f"WARNING: {msg}")
-        self.report.warn(msg)
-
-    def fail(self, msg: str, *, console: bool = True) -> None:
-        msg = self.log.redact(msg)
-        if console:
-            ui.error(msg)
-        self.log.line(f"FAILED: {msg}")
-        self.report.fail(msg)
-
-    def _logged(self, args: Sequence[str], call: Callable[[], restic.Result]) -> restic.Result:
-        self.log.line("$ restic " + " ".join(args))
-        r = call()
-        self.log.line(f"exit {r.returncode}")
-        if r.returncode != 0 and r.tail():
-            self.log.line(r.tail(20))
-        return r
-
-    def call(self, args: Sequence[str]) -> restic.Result:
-        return self._logged(
-            args, lambda: restic.run(args, self.values, timeout=restic.REPO_TIMEOUT)
-        )
-
-    def call_stream(
-        self, args: Sequence[str], on_message: Callable[[dict[str, Any]], None]
-    ) -> restic.Result:
-        return self._logged(args, lambda: restic.stream(args, self.values, on_message))
-
-    def call_json[T](self, args: Sequence[str], what: str, kind: type[T]) -> T | None:
-        """`restic <args>` (a --json command)'s document, if it is a `kind`; otherwise None and
-        a warning naming `what`. Never raises: a missing number must not fail the run."""
-        try:
-            r = self.call(args)
-        except Rbs3Error as e:  # a timeout, or restic gone
-            self.warn(f"could not read {what}: {e}")
-            return None
-        doc = restic.json_or_none(r) if r.returncode == 0 else None
-        if not isinstance(doc, kind):
-            self.warn(f"could not read {what}: {r.tail(1) or 'no JSON from restic'}")
-            return None
-        return doc
-
-
 # --- steps ---------------------------------------------------------------------------------------
 
 
@@ -194,10 +142,10 @@ def preflight(run: Run) -> None:
     run.step("Opening the repository…")
     run.call(["unlock"])  # a failure here shows again, explained, in `cat config`
     r = run.call(["cat", "config"])
-    state = restic.classify_open(r)
-    if state is not restic.RepoState.OK:
+    repo_state = restic.classify_open(r)
+    if repo_state is not restic.RepoState.OK:
         repo = run.values["RESTIC_REPOSITORY"]
-        why = _OPEN_FAILURES.get(state, "cannot open the repository at {repo}: {tail}")
+        why = _OPEN_FAILURES.get(repo_state, "cannot open the repository at {repo}: {tail}")
         raise Rbs3Error(why.format(repo=repo, tail=r.tail(2)))
 
 
@@ -258,7 +206,7 @@ def run_restic_backup(run: Run, cfg: Config, *, dry_run: bool) -> dict[str, Any]
     for line in unreadable:
         run.log.line(f"restic: {line}")
     if got.summary is None or r.returncode not in (0, 3):
-        detail = r.tail(3) or "; ".join(unreadable[-3:]) or "no summary"
+        detail = restic.failure_reason(r) or "; ".join(unreadable[-3:]) or "no summary"
         raise Rbs3Error(f"restic backup failed (exit {r.returncode}): {detail}")
     if r.returncode == 3:  # the snapshot was made, but some files could not be read
         run.warn(unreadable_warning(unreadable, r.tail(1)))
@@ -268,7 +216,7 @@ def run_restic_backup(run: Run, cfg: Config, *, dry_run: bool) -> dict[str, Any]
 def collect_stats(run: Run, snapshot_id: str) -> None:
     """The "Repository" part of the report. Missing numbers are warnings, not failures."""
     run.step("Reading repository stats…")
-    tag = profile_tag(run.report.profile)
+    tag = profile.snapshot_tag(run.report.profile)
     raw = run.call_json(["stats", "--json", "--mode", "raw-data"], "the repository size", dict)
     if raw is not None:
         run.report.repository.append(("Size", human_bytes(raw.get("total_size", 0))))
@@ -290,14 +238,17 @@ def collect_stats(run: Run, snapshot_id: str) -> None:
         run.report.repository.append((f"Snapshots ({tag})", count(len(snaps))))
 
 
-def steps(run: Run, cfg: Config, *, dry_run: bool) -> None:
+def steps(run: Run, cfg: Config, st: State, *, dry_run: bool) -> None:
     preflight(run)
     check_freshness(run, cfg)
     summary = run_restic_backup(run, cfg, dry_run=dry_run)
     run.report.this_run = summary_rows(summary, dry_run=dry_run)
+    if dry_run:
+        return
+    maintenance.maintain(run, cfg, st, run.report.started)
     # No snapshot_id: `--skip-if-unchanged` (in extra_args) found nothing new, so none was made.
-    if not dry_run and (snapshot_id := summary.get("snapshot_id")):
-        collect_stats(run, str(snapshot_id))
+    if snapshot_id := summary.get("snapshot_id"):
+        collect_stats(run, str(snapshot_id))  # after the prune, so the size is the new one
 
 
 # --- the command ---------------------------------------------------------------------------------
@@ -326,6 +277,23 @@ def load(p: paths.ProfilePaths) -> tuple[dict[str, str], Config]:
     return values, config.load_file(p.config)
 
 
+def load_state(run: Run, path: Path) -> State:
+    """The profile's state; a damaged file is a warning and a fresh start, never a failure."""
+    try:
+        return state.load(path)
+    except Rbs3Error as e:
+        run.warn(f"{e}; starting a new one, so the next prune may come early")
+        return State()
+
+
+def save_state(run: Run, path: Path, st: State) -> None:
+    st.record(state.BACKUP, run.report.started, run.report.status.name)
+    try:
+        state.save(path, st)
+    except Rbs3Error as e:
+        run.warn(str(e))
+
+
 def finish(run: Run) -> None:
     report = run.report
     report.finished = datetime.now(report.started.tzinfo)
@@ -335,6 +303,12 @@ def finish(run: Run) -> None:
         ui.err.print(text, markup=False, highlight=False)  # stays visible under --silent
     else:
         ui.info("\n" + text)
+
+
+def close(run: Run, p: paths.ProfilePaths, st: State, *, dry_run: bool) -> None:
+    if not dry_run:  # a dry run changes nothing, state.json included
+        save_state(run, p.state_file, st)
+    finish(run)
 
 
 def backup(name: str, *, dry_run: bool = False) -> int:
@@ -358,14 +332,15 @@ def _run(p: paths.ProfilePaths, values: dict[str, str], cfg: Config, *, dry_run:
     started = datetime.now(tz)
     with runlog.open_log(log_dir(p), secrets_of(values), tz, started) as log:
         run = Run(Report(p.name, KIND, started, log_path=log.path), log, values)
+        st = State() if dry_run else load_state(run, p.state_file)  # a dry run never uses it
         try:
-            steps(run, cfg, dry_run=dry_run)
+            steps(run, cfg, st, dry_run=dry_run)
         except KeyboardInterrupt:
             run.fail("cancelled", console=False)  # the command line says so itself
-            finish(run)
+            close(run, p, st, dry_run=dry_run)  # a prune that finished before Ctrl+C counts
             raise
         except Rbs3Error as e:
             run.fail(str(e))
-        finish(run)
+        close(run, p, st, dry_run=dry_run)
     runlog.remove_old(log_dir(p), cfg.report.log_keep_days)
     return run.report.status.exit_code
