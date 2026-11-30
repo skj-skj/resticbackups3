@@ -1,0 +1,27 @@
+"""Small text helpers shared by several modules. No rbs3 imports, so anything can use them."""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Iterable
+
+_INT_RE = re.compile(r"-?[0-9]+")
+
+
+def parse_int(text: str) -> int | None:
+    """`text` as a whole number, or None. ASCII digits only, with an optional leading `-`.
+
+    `str.isdigit()` is not enough: it accepts '²', which int() rejects, and Arabic-Indic
+    digits, which int() accepts but restic and SMTP servers would not.
+    """
+    return int(text) if _INT_RE.fullmatch(text) else None
+
+
+def split_list(text: str) -> list[str]:
+    """Split a comma-separated list, dropping spaces around items and empty items."""
+    return [item for item in (part.strip() for part in text.split(",")) if item]
+
+
+def bullet_list(title: str, items: Iterable[str]) -> str:
+    """`title:` followed by one indented `- item` line per item."""
+    return title + ":" + "".join(f"\n  - {item}" for item in items)
