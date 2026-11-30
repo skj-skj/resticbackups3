@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from resticbackups3 import net, s3probe, validate
+from resticbackups3 import mailer, net, s3probe, validate
 from resticbackups3.creds import parse_repository
 from resticbackups3.tests.conftest import FakePrompter, FakeRestic
 
@@ -263,12 +263,23 @@ def test_failed_create_is_reported(fake_restic: FakeRestic) -> None:
         ),
         (TimeoutError("timed out"), SMTP | {"SMTP_PORT": "465"}, "port 465 usually needs"),
         (ConnectionRefusedError(111, "refused"), SMTP, "cannot reach smtp.example.com:587"),
-        (smtplib.SMTPResponseException(554, b"go away"), SMTP, "smtp.example.com:587 refused"),
+        (smtplib.SMTPResponseException(554, b"go away"), SMTP, "587 refused: 554 go away"),
+        (
+            smtplib.SMTPRecipientsRefused({"x@example.com": (550, b"no such user")}),
+            SMTP,
+            "refused the recipient(s) x@example.com (550 no such user); check MAIL_TO",
+        ),
+        (
+            smtplib.SMTPSenderRefused(553, b"not yours", "x@y.z"),
+            SMTP,
+            "refused the sender x@y.z (553 not yours); check MAIL_FROM",
+        ),
+        (smtplib.SMTPServerDisconnected("closed"), SMTP, "587 closed the connection (closed)"),
         (TimeoutError(), SMTP, "cannot reach smtp.example.com:587 (TimeoutError)"),
     ],
 )
 def test_explain_smtp(error: Exception, values: dict[str, str], expected: str) -> None:
-    assert expected in validate.explain_smtp(error, values)
+    assert expected in mailer.explain(error, values)
 
 
 @pytest.fixture
@@ -367,7 +378,7 @@ def test_run_all_skips_what_depends_on_a_failed_check(
 def test_run_all_sends_a_test_email_when_asked(monkeypatch: pytest.MonkeyPatch) -> None:
     _stub(monkeypatch)
     sent: list[str] = []
-    monkeypatch.setattr(validate.mailer, "send", lambda values, subject, text: sent.append(subject))
+    monkeypatch.setattr(validate.mailer, "send", lambda values, msg: sent.append(msg["Subject"]))
     assert validate.run_all(SMTP, "demo", FakePrompter([("test email", True)]), yes=False)
     assert sent == ["rbs3 demo: test email"]
 

@@ -6,15 +6,17 @@ import shutil
 import time
 import tomllib
 from datetime import datetime, timedelta
+from email.message import EmailMessage
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from resticbackups3 import backup, cli, config, creds, lock, paths, profile, restic, state
+from resticbackups3 import backup, cli, config, creds, lock, mailer, paths, profile, restic, state
 from resticbackups3.config import Backup
 from resticbackups3.errors import Rbs3Error
-from resticbackups3.tests.conftest import FakeRestic
+from resticbackups3.tests.conftest import FakeRestic, mail_parts
+from resticbackups3.tests.test_mailer import VALUES as SMTP
 
 SECRET = "s3cr3t-value"
 PASSWORD = "the-restic-password"
@@ -56,7 +58,9 @@ def _fatal(message: str, code: int = 1) -> str:
     return _lines({"message_type": "exit_error", "code": code, "message": message})
 
 
-def make_profile(tmp_path: Path, extra_toml: str = "", name: str = "demo") -> paths.ProfilePaths:
+def make_profile(
+    tmp_path: Path, extra_toml: str = "", name: str = "demo", env: dict[str, str] = VALUES
+) -> paths.ProfilePaths:
     """A profile whose sources exist. Prune is due on any day, so runs never depend on today.
 
     `extra_toml` is merged key by key into each section, so a `[maintenance]` in it keeps
@@ -72,7 +76,7 @@ def make_profile(tmp_path: Path, extra_toml: str = "", name: str = "demo") -> pa
     for section, values in tomllib.loads(extra_toml).items():
         data[section] = data.get(section, {}) | values
     cfg = config.parse(data)
-    return profile.save(name, profile.render_env(VALUES, creds.KEY_NAMES), config.render(cfg, name))
+    return profile.save(name, profile.render_env(env, creds.KEY_NAMES), config.render(cfg, name))
 
 
 @pytest.fixture
@@ -551,3 +555,158 @@ def test_unsaveable_state_is_a_warning(tmp_path: Path, restic_ok: FakeRestic) ->
     p.state_file.mkdir()  # a directory where the file should be
     assert cli.main(["backup", "demo"]) == 3
     assert f"could not save {p.state_file}" in _only_log(p)
+
+
+# --- --mail --------------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def outbox(monkeypatch: pytest.MonkeyPatch) -> list[EmailMessage]:
+    """The messages `mailer.send` was given; no retry waits."""
+    sent: list[EmailMessage] = []
+    monkeypatch.setattr(mailer, "send", lambda values, msg: sent.append(msg))
+    monkeypatch.setattr(mailer.time, "sleep", lambda _s: None)
+    return sent
+
+
+def _mail_profile(tmp_path: Path, extra_toml: str = "") -> paths.ProfilePaths:
+    return make_profile(tmp_path, extra_toml, env=VALUES | SMTP)
+
+
+def test_mail_sends_the_report(
+    tmp_path: Path, restic_ok: FakeRestic, outbox: list[EmailMessage]
+) -> None:
+    p = _mail_profile(tmp_path)
+    assert cli.main(["backup", "demo", "--mail"]) == 0
+    (msg,) = outbox
+    assert msg["Subject"].startswith("[OK] rbs3 demo backup · ")
+    assert msg["To"] == "a@example.com, b@example.com"
+    text, html = mail_parts(msg)
+    assert "Snapshots (profile:demo)  3" in text
+    assert "28577a3f" in html and "Last " not in html  # no log lines in an OK mail
+    assert "mail sent to a@example.com,b@example.com" in _only_log(p)
+    assert SECRET not in html and PASSWORD not in html
+
+
+def test_a_failed_run_mails_the_log_tail(
+    tmp_path: Path, restic_ok: FakeRestic, outbox: list[EmailMessage]
+) -> None:
+    _mail_profile(tmp_path)
+    restic_ok.answer("backup", rc=1, stderr="Fatal: unable to open repo\n")
+    assert cli.main(["backup", "demo", "--mail", "--silent"]) == 1
+    _text, html = mail_parts(outbox[0])
+    assert outbox[0]["Subject"].startswith("[FAILED]")
+    assert "Fatal: unable to open repo" in html and "$ restic backup --json" in html
+    assert "summary:" not in html  # the tail ends before the summary, which the mail shows
+
+
+def test_mail_without_smtp_settings_stops_before_the_backup(
+    tmp_path: Path, fake_restic: FakeRestic, capsys: pytest.CaptureFixture[str]
+) -> None:
+    p = make_profile(tmp_path)
+    assert cli.main(["backup", "demo", "--mail"]) == 1
+    assert "--mail needs email settings" in capsys.readouterr().err
+    assert "FAILED before the backup started: --mail needs" in _only_log(p)
+    assert fake_restic.calls == []
+
+
+def test_a_mail_failure_keeps_the_exit_code(
+    tmp_path: Path,
+    restic_ok: FakeRestic,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    p = _mail_profile(tmp_path)
+
+    def refuse(values: object, msg: EmailMessage) -> None:
+        raise ConnectionRefusedError(111, "refused")
+
+    monkeypatch.setattr(mailer, "send", refuse)
+    monkeypatch.setattr(mailer.time, "sleep", lambda _s: None)
+    assert cli.main(["backup", "demo", "--mail", "--silent"]) == 0
+    assert "the report mail to a@example.com,b@example.com could not be sent" in (
+        capsys.readouterr().err
+    )
+    assert "MAIL FAILED: " in _only_log(p)
+
+
+def test_mail_on_failure_skips_an_ok_run(
+    tmp_path: Path, restic_ok: FakeRestic, outbox: list[EmailMessage]
+) -> None:
+    p = _mail_profile(tmp_path, '[report]\nmail_on = "failure"\n')
+    assert cli.main(["backup", "demo", "--mail"]) == 0
+    assert outbox == []
+    assert "mail not sent: the run is OK and report.mail_on is 'failure'" in _only_log(p)
+
+
+def test_a_broken_config_is_mailed(
+    tmp_path: Path, fake_restic: FakeRestic, outbox: list[EmailMessage]
+) -> None:
+    p = _mail_profile(tmp_path)
+    p.config.write_text("[backup\n")
+    assert cli.main(["backup", "demo", "--mail"]) == 1
+    (msg,) = outbox
+    assert msg["Subject"].startswith("[FAILED] rbs3 demo backup")
+    text, html = mail_parts(msg)
+    assert "Errors:" in text and str(p.log / "backup") in html
+    assert fake_restic.calls == []
+
+
+def test_a_refused_lock_is_not_mailed(
+    tmp_path: Path, restic_ok: FakeRestic, outbox: list[EmailMessage]
+) -> None:
+    p = _mail_profile(tmp_path)
+    with lock.hold(p.lock, "demo"):
+        assert cli.main(["backup", "demo", "--mail"]) == 75
+    assert outbox == []
+
+
+def test_mail_on_warning_mails_a_warning(
+    tmp_path: Path, restic_ok: FakeRestic, outbox: list[EmailMessage]
+) -> None:
+    _mail_profile(tmp_path, '[report]\nmail_on = "warning"\n')
+    restic_ok.answer("backup", rc=3, stdout=_lines(SUMMARY), stderr=_lines(_error("/x")))
+    assert cli.main(["backup", "demo", "--mail", "--silent"]) == 3
+    (msg,) = outbox
+    assert msg["Subject"].startswith("[WARNING]")
+
+
+def test_a_dry_run_mail_says_so(
+    tmp_path: Path, restic_ok: FakeRestic, outbox: list[EmailMessage]
+) -> None:
+    _mail_profile(tmp_path)
+    assert cli.main(["backup", "demo", "--mail", "--dry-run"]) == 0
+    (msg,) = outbox
+    assert msg["Subject"].startswith("[OK] rbs3 demo backup (dry run) · ")
+    assert "rbs3 demo backup (dry run) on " in mail_parts(msg)[1]
+
+
+def test_a_crash_is_logged_and_mailed(
+    tmp_path: Path,
+    restic_ok: FakeRestic,
+    outbox: list[EmailMessage],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    p = _mail_profile(tmp_path)
+
+    def crash(*_a: object, **_k: object) -> None:
+        raise RuntimeError("a bug")
+
+    monkeypatch.setattr(backup, "check_freshness", crash)
+    with pytest.raises(RuntimeError):
+        cli.main(["backup", "demo", "--mail", "--silent"])
+    (msg,) = outbox
+    assert msg["Subject"].startswith("[FAILED]")
+    assert "rbs3 crashed: RuntimeError: a bug" in mail_parts(msg)[0]
+    assert "rbs3 crashed: RuntimeError: a bug" in _only_log(p)
+
+
+def test_an_unreadable_env_is_not_mailed(
+    tmp_path: Path, fake_restic: FakeRestic, outbox: list[EmailMessage]
+) -> None:
+    """No mail when the email settings themselves cannot be read."""
+    p = _mail_profile(tmp_path)
+    p.env.write_text("not a KEY=VALUE line\nSMTP_SERVER\n")
+    assert cli.main(["backup", "demo", "--mail"]) == 1
+    assert outbox == []
+    assert "FAILED before the backup started" in _only_log(p)

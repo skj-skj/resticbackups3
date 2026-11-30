@@ -1,7 +1,7 @@
 """The result of one run, and the text it is shown as on the console and in the log.
 
-One model, several renderings: the console summary and the log share `render_text`; the email
-(a later milestone) renders the same Report.
+One model, several renderings: the console summary, the log and the email's text part share
+`render_text`; the email's HTML part (htmlreport.py) renders the same Report.
 """
 
 from __future__ import annotations
@@ -92,6 +92,8 @@ class Report:
     maintenance: Rows = field(default_factory=list)
     repository: Rows = field(default_factory=list)
     log_path: Path | None = None
+    log_tail: list[str] = field(default_factory=list)  # the log's last lines, for the email
+    dry_run: bool = False
     host: str = field(default_factory=socket.gethostname)
 
     def _worsen(self, status: Status) -> None:
@@ -111,10 +113,16 @@ class Report:
         end = self.finished or self.started
         return (end - self.started).total_seconds()
 
+    @property
+    def title(self) -> str:
+        """`rbs3 coolimmich backup`, or `rbs3 coolimmich backup (dry run)`: a dry run's report
+        must not pass for a real one."""
+        return f"rbs3 {self.profile} {self.kind}" + (" (dry run)" if self.dry_run else "")
+
     def subject(self) -> str:
         """`[OK] rbs3 coolimmich backup · 2026-11-29 · 4m 12s · host`."""
         return (
-            f"[{self.status.name}] rbs3 {self.profile} {self.kind} · "
+            f"[{self.status.name}] {self.title} · "
             f"{self.started:%Y-%m-%d} · {human_duration(self.duration)} · {self.host}"
         )
 

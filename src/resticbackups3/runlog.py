@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 import time
+from collections import deque
 from collections.abc import Iterable
 from datetime import datetime, tzinfo
 from pathlib import Path
@@ -22,6 +23,7 @@ SUFFIX = ".txt"
 # A shorter value (a weak RESTIC_PASSWORD like `rbs3`) would also match ordinary words such as
 # the `rbs3` tag, and turn the log into stars. The log is root's (0640) either way.
 MIN_SECRET_LEN = 6
+TAIL_LINES = 40  # kept in memory for the report mail of a run that went wrong
 
 
 def redact(text: str, secrets: Iterable[str]) -> str:
@@ -37,6 +39,7 @@ class RunLog:
         self.path = path
         self._secrets = [s for s in secrets if s]
         self._tz = tz
+        self._tail: deque[str] = deque(maxlen=TAIL_LINES)
 
     def redact(self, text: str) -> str:
         return redact(text, self._secrets)
@@ -45,8 +48,14 @@ class RunLog:
         stamp = datetime.now(self._tz).strftime("%H:%M:%S")
         text = self.redact(msg)
         lines = text.splitlines() or [""]
-        self._f.write(f"{stamp} {lines[0]}\n" + "".join(f"         {x}\n" for x in lines[1:]))
+        written = [f"{stamp} {lines[0]}", *(f"         {x}" for x in lines[1:])]
+        self._f.write("".join(f"{x}\n" for x in written))
         self._f.flush()  # a run killed halfway still leaves what it got to
+        self._tail.extend(written)
+
+    def tail(self) -> list[str]:
+        """The last TAIL_LINES lines written so far, as they are in the file."""
+        return list(self._tail)
 
     def close(self) -> None:
         self._f.close()

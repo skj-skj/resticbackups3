@@ -4,6 +4,7 @@ import json
 import os
 import sys
 from collections.abc import Iterator
+from email.message import EmailMessage
 from pathlib import Path
 from typing import Any
 
@@ -134,3 +135,9 @@ def fake_restic(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> FakeRestic:
 def no_restic(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """restic is not installed: rbs3 runs a path where there is no file."""
     monkeypatch.setattr("resticbackups3.restic.BINARY", str(tmp_path / "no-such-restic"))
+
+
+def mail_parts(msg: EmailMessage) -> tuple[str, str]:
+    """The text and the HTML part of a report mail."""
+    text, html = (part.get_content() for part in msg.iter_parts())
+    return text, html
