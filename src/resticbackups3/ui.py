@@ -6,15 +6,27 @@ Commands take a `Prompter`, so tests can answer the questions without a terminal
 from __future__ import annotations
 
 import sys
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from typing import Protocol
 
 from rich.console import Console
+from rich.live import Live
 from rich.markup import escape
 from rich.panel import Panel
 from rich.prompt import Confirm, Prompt
+from rich.text import Text
 
 out = Console(soft_wrap=True)  # long paths stay whole, so they can be copied
 err = Console(stderr=True, soft_wrap=True)
+_quiet = False
+
+
+def set_quiet(quiet: bool) -> None:
+    """`--silent`: print nothing but errors (which go to stderr)."""
+    global _quiet
+    _quiet = quiet
+    out.quiet = quiet
 
 
 def info(msg: str) -> None:
@@ -41,15 +53,32 @@ def check(passed: bool, title: str, detail: str = "") -> None:
 def alert(msg: str) -> None:
     """A warning that must not be missed, in a box."""
     # soft_wrap off here: the consoles keep long lines whole, which would cut the box's text.
-    err.print(Panel(escape(msg), title="important", border_style="bold yellow"), soft_wrap=False)
+    if not _quiet:
+        err.print(
+            Panel(escape(msg), title="important", border_style="bold yellow"), soft_wrap=False
+        )
 
 
 def warn(msg: str) -> None:
-    err.print(f"[yellow]warning:[/yellow] {escape(msg)}", highlight=False)
+    if not _quiet:
+        err.print(f"[yellow]warning:[/yellow] {escape(msg)}", highlight=False)
 
 
 def error(msg: str) -> None:
     err.print(f"[red]error:[/red] {escape(msg)}", highlight=False)
+
+
+@contextmanager
+def live_line() -> Iterator[Callable[[str], None]]:
+    """A one-line status that rewrites itself in place, and is gone when the block ends.
+
+    Shown only on a terminal; under --silent, cron or a pipe the update function does nothing.
+    """
+    if _quiet or not out.is_terminal:
+        yield lambda _text: None
+        return
+    with Live(console=out, transient=True, refresh_per_second=4) as live:
+        yield lambda text: live.update(Text(text))
 
 
 class Prompter(Protocol):

@@ -9,6 +9,8 @@ from typing import Any
 
 import pytest
 
+from resticbackups3 import ui
+
 
 @pytest.fixture(autouse=True)
 def rbs3_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
@@ -33,6 +35,7 @@ def rbs3_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]
     ):
         monkeypatch.delenv(key, raising=False)
     yield root
+    ui.set_quiet(False)  # --silent is process-wide; one test's must not reach the next
 
 
 class FakePrompter:

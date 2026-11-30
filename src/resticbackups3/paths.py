@@ -37,6 +37,12 @@ def log_base() -> Path:
     return root() / "var" / "log" / APP
 
 
+def lock_dir() -> Path:
+    # Not the world-writable /run/lock: there any user could plant a symlink at the lock's path
+    # or hold the lock first, and so stop every backup.
+    return root() / "run" / APP
+
+
 @dataclass(frozen=True)
 class ProfilePaths:
     name: str
@@ -51,6 +57,10 @@ class ProfilePaths:
     @property
     def config(self) -> Path:
         return self.etc / "config.toml"
+
+    @property
+    def lock(self) -> Path:
+        return lock_dir() / f"rbs3-{self.name}.lock"
 
 
 def profile_paths(name: str) -> ProfilePaths:

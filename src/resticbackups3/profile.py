@@ -98,6 +98,20 @@ def exists(name: str) -> bool:
     return p.env.exists() and p.config.exists()
 
 
+def require(name: str) -> paths.ProfilePaths:
+    """The paths of profile `name`; an Rbs3Error when it has no saved `.env`."""
+    p = paths.profile_paths(name)
+    if not p.env.exists():
+        raise Rbs3Error(f"no profile {name!r}; create it with `rbs3 init {name}`")
+    return p
+
+
+def load_env(name: str) -> dict[str, str]:
+    """The saved `.env` of profile `name`."""
+    p = require(name)
+    return parse_env(paths.read_text(p.env, "profile file"), str(p.env))
+
+
 def save(name: str, env_text: str, config_text: str) -> paths.ProfilePaths:
     """Create the profile's directories and write config.toml (0644), then .env (0600)."""
     p = paths.profile_paths(name)

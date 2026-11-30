@@ -11,9 +11,11 @@ Each test works under its own random prefix.
 
 from __future__ import annotations
 
+import json
 import os
 import secrets
 import shutil
+import sys
 from pathlib import Path
 
 import pytest
@@ -29,6 +31,9 @@ pytestmark = [
     pytest.mark.skipif(shutil.which("restic") is None, reason="restic is not installed"),
 ]
 NO_IP = lambda: None  # noqa: E731
+# Android (Termux) denies the xattrs of /data/data, a parent of every path there, so restic
+# reports every backup as incomplete (exit 3). Linux proper gives 0.
+CLEAN_BACKUP = (0, 3) if hasattr(sys, "getandroidapilevel") else (0,)
 
 
 @pytest.fixture
@@ -88,3 +93,39 @@ def test_init_end_to_end(values: dict[str, str], tmp_path: Path) -> None:
     args = ["init", "it", "--yes", "--env-file", str(env), "--config", str(toml)]
     assert cli.main(args, prompter=FakePrompter([], interactive=False)) == 0
     assert profile.exists("it")
+
+
+def _init_profile(values: dict[str, str], tmp_path: Path, sources: list[Path]) -> None:
+    env = tmp_path / "in.env"
+    env.write_text("".join(f"{k}={v}\n" for k, v in values.items()))
+    toml = tmp_path / "in.toml"
+    toml.write_text(f"[backup]\nsources = {[str(s) for s in sources]!r}\n".replace("'", '"'))
+    args = ["init", "it", "--yes", "--env-file", str(env), "--config", str(toml)]
+    assert cli.main(args, prompter=FakePrompter([], interactive=False)) == 0
+
+
+def test_backup_end_to_end(values: dict[str, str], tmp_path: Path) -> None:
+    src = tmp_path / "src"
+    (src / "skip").mkdir(parents=True)
+    (src / "a.txt").write_text("hello")
+    _init_profile(values, tmp_path, [src])
+    assert cli.main(["backup", "it", "--silent"]) in CLEAN_BACKUP
+    r = restic.run(["snapshots", "--json", "--tag", "rbs3,profile:it"], values, timeout=120)
+    assert r.returncode == 0 and len(json.loads(r.stdout)) == 1
+    assert cli.main(["backup", "it", "--dry-run", "--silent"]) in CLEAN_BACKUP
+    r = restic.run(["snapshots", "--json"], values, timeout=120)
+    assert len(json.loads(r.stdout)) == 1  # a dry run makes no snapshot
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can read every file")
+def test_backup_with_an_unreadable_file_is_a_warning(
+    values: dict[str, str], tmp_path: Path
+) -> None:
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "ok.txt").write_text("fine")
+    locked = src / "locked.txt"
+    locked.write_text("no")
+    locked.chmod(0)
+    _init_profile(values, tmp_path, [src])
+    assert cli.main(["backup", "it", "--silent"]) == 3

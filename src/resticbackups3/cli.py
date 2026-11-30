@@ -10,7 +10,7 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
-from resticbackups3 import __version__, config, creds, profile, ui, validate
+from resticbackups3 import __version__, backup, config, creds, lock, profile, ui, validate
 from resticbackups3.errors import Rbs3Error
 from resticbackups3.ui import Prompter, TerminalPrompter
 from resticbackups3.utils import bullet_list
@@ -18,10 +18,11 @@ from resticbackups3.utils import bullet_list
 EXIT_OK = 0
 EXIT_FAILED = 1
 EXIT_USAGE = 2
+EXIT_LOCKED = backup.EXIT_LOCKED
 EXIT_CANCELLED = 130
 
 # Commands that read or write root's files, and so run as root.
-NEEDS_ROOT = frozenset({"init"})
+NEEDS_ROOT = frozenset({"init", "backup"})
 
 
 def _add_cred_source(p: argparse.ArgumentParser) -> None:
@@ -73,6 +74,22 @@ def build_parser() -> argparse.ArgumentParser:
         help="accept every default answer: create a missing repository, save without asking",
     )
     _add_cred_source(init)
+
+    bk = sub.add_parser(
+        "backup",
+        help="back up a profile's sources now",
+        description="Back up the profile's sources into one snapshot. Exit codes: 0 OK, "
+        "3 WARNING (snapshot made, some files unreadable), 1 FAILED, 75 another run of this "
+        "profile is still going.",
+        allow_abbrev=False,
+    )
+    bk.add_argument("profile")
+    bk.add_argument(
+        "--silent", action="store_true", help="print nothing but errors (the log is still written)"
+    )
+    bk.add_argument(
+        "--dry-run", action="store_true", help="show what would be uploaded; change nothing"
+    )
     return p
 
 
@@ -225,12 +242,18 @@ def main(argv: Sequence[str] | None = None, prompter: Prompter | None = None) ->
         return EXIT_OK
     if hasattr(args, "profile") and (why := profile.check_name(args.profile)):
         parser.error(why)
+    ui.set_quiet(getattr(args, "silent", False))
     try:
         if args.command in NEEDS_ROOT:
             _elevate(argv, use_environment=getattr(args, "env_var", False))
         if args.command == "init":
             return cmd_init(args, prompter or TerminalPrompter())
+        if args.command == "backup":
+            return backup.backup(args.profile, dry_run=args.dry_run)
         raise AssertionError(args.command)
+    except lock.Locked as e:
+        ui.error(str(e))
+        return EXIT_LOCKED
     except Rbs3Error as e:
         ui.error(str(e))
         return EXIT_FAILED
