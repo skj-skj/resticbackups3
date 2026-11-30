@@ -4,7 +4,8 @@
 
     {"last_backup": {"at": "2026-11-29T04:00:02+05:30", "status": "WARNING"},
      "last_prune":  {"at": "2026-11-29T04:00:02+05:30", "status": "OK"},
-     "last_check":  {"at": "2026-11-29T04:00:02+05:30", "status": "OK"}}
+     "last_check":  {"at": "2026-11-29T04:00:02+05:30", "status": "OK"},
+     "last_restore_test": {"at": "2026-11-29T05:00:01+05:30", "status": "OK"}}
 
 Each `at` is the start of the run that did it (see maintenance.maintain for why), so in one run
 all three are the same. `last_prune` is the last prune that succeeded: the prune rule counts days
@@ -27,7 +28,8 @@ from resticbackups3.report import Status
 BACKUP = "backup"
 PRUNE = "prune"
 CHECK = "check"
-KINDS = (BACKUP, PRUNE, CHECK)
+RESTORE_TEST = "restore_test"
+KINDS = (BACKUP, PRUNE, CHECK, RESTORE_TEST)
 
 
 def _key(kind: str) -> str:

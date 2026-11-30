@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 
 import pytest
 
@@ -55,3 +55,16 @@ def test_subject_and_text() -> None:
 
 def test_zone() -> None:
     assert str(report.zone("Asia/Kolkata")) == "Asia/Kolkata"
+
+
+def test_progress_text_shows_what_it_knows() -> None:
+    assert report.progress_text("Restoring", {}, "f", "b") == "Restoring…"
+    msg = {"percent_done": 0.25, "total_files": 8, "f": 2, "total_bytes": 4096, "b": 1024}
+    assert report.progress_text("Restoring", msg, "f", "b") == (
+        "Restoring… 25% · 2/8 files · 1.0 KiB/4.0 KiB"
+    )
+
+
+def test_report_tz() -> None:
+    tz = timezone(timedelta(hours=5, minutes=30))
+    assert Report("p", "restore", datetime(2026, 11, 29, tzinfo=tz)).tz is tz

@@ -65,6 +65,7 @@ class Report:
 @dataclass
 class Restore:
     test_include: list[str] = field(default_factory=list)
+    max_age_h: float = 30  # restore --test warns when the latest snapshot is older; 0 = never
 
 
 @dataclass
@@ -290,7 +291,11 @@ def _parse_report(r: _Reader) -> Report:
 
 
 def _parse_restore(r: _Reader) -> Restore:
-    restore = Restore(test_include=r.str_list("restore", "test_include", []))
+    restore = Restore(
+        test_include=r.str_list("restore", "test_include", []),
+        max_age_h=r.get("restore", "max_age_h", float, Restore.max_age_h),
+    )
+    r.check(restore.max_age_h >= 0, "restore.max_age_h must be 0 or more")
     for p in restore.test_include:
         r.check(
             not p.startswith("/") and ".." not in PurePosixPath(p).parts,
@@ -408,6 +413,7 @@ mail_on       = {_s(rp.mail_on)}  # always | warning | failure
 
 [restore]
 test_include = {_list(cfg.restore.test_include)}  # paths for `restore --test`, relative to a source
+max_age_h    = {_num(cfg.restore.max_age_h)}  # restore --test warns if the latest snapshot is older
 """
 
 
@@ -530,8 +536,15 @@ def build_interactive(prompter: Prompter) -> Config:
     a.ask_list(
         "restore",
         "test_include",
-        "Path for `restore --test`, relative to a source (empty for none)",
+        "Path for `restore --test`, relative to a source (empty for the whole snapshot)",
         required=False,
+    )
+    a.ask(
+        "restore",
+        "max_age_h",
+        "Warn in a restore test when the latest snapshot is older than N h (0 = never)",
+        _num(Restore.max_age_h),
+        _to_int,
     )
     if prompter.confirm("Warn when a file (such as a database dump) gets too old?", default=False):
         a.ask(

@@ -38,7 +38,7 @@ def _full() -> dict[str, Any]:
         "maintenance": {"prune_interval_days": 0, "prune_weekday": "", "check_subset": "2.5%"},
         "freshness_check": {"glob": "/srv/backups/*.sql.gz", "max_age_h": 12.5},
         "report": {"timezone": "UTC", "log_keep_days": 9, "mail_on": "failure"},
-        "restore": {"test_include": ["backups", "profile/x"]},
+        "restore": {"test_include": ["backups", "profile/x"], "max_age_h": 36.5},
     }
 
 
@@ -82,6 +82,8 @@ def test_render_minimal_keeps_freshness_example_commented() -> None:
         ({"report": {"log_keep_days": 0}}, "log_keep_days"),
         ({"restore": {"test_include": ["/abs"]}}, "relative to a source"),
         ({"restore": {"test_include": ["../up"]}}, "relative to a source"),
+        ({"restore": {"max_age_h": -1}}, "restore.max_age_h must be 0 or more"),
+        ({"restore": {"max_age_h": "1d"}}, "restore.max_age_h must be a number"),
         ({"extra": {}}, "unknown section [extra]"),
     ],
 )
@@ -140,6 +142,7 @@ def _interactive_answers(weekday: str = "") -> list[tuple[str, str | bool]]:
         ("mail on", ""),
         ("restore --test", "backups"),
         ("restore --test", ""),
+        ("latest snapshot", "48"),
         ("too old", True),
         ("File pattern", "/srv/a/backups/*.sql.gz"),
         ("hours", "24"),
@@ -155,7 +158,7 @@ def test_build_interactive() -> None:
     assert cfg.retention.keep_monthly == 12
     assert cfg.maintenance.prune_weekday == "sun"
     assert cfg.report.timezone == "America/Port-au-Prince"  # dashes inside a name are kept
-    assert cfg.restore.test_include == ["backups"]
+    assert cfg.restore == config.Restore(["backups"], max_age_h=48)
     assert cfg.freshness_check == config.Freshness("/srv/a/backups/*.sql.gz", 24)
 
 
@@ -182,6 +185,7 @@ def _with_retry(question: str, wrong: str) -> list[tuple[str, str | bool]]:
         ("Exclude pattern", "[unclosed"),
         ("Path to back up", "relative/path"),
         ("hours", "-1"),
+        ("latest snapshot", "-1"),
     ],
 )
 def test_build_interactive_asks_only_the_wrong_answer_again(question: str, wrong: str) -> None:

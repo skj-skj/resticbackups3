@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import time
 import tomllib
@@ -404,8 +405,9 @@ def test_maintenance_runs_and_is_recorded(
     st = _state(p)  # all dated by the run's start (see maintenance.maintain)
     assert st.last_at(state.PRUNE) == st.last_at(state.CHECK) == st.last_at(state.BACKUP)
     out = capsys.readouterr().out
-    assert "Maintenance:\n  Forget  kept 2, removed 1\n  Prune   done in 0s\n" in out
-    assert "  Check   passed, 5% of the data read, in 0s\n" in out
+    # The fake restic is a Python process: on a busy machine it may take a second or two.
+    assert re.search(r"Maintenance:\n  Forget  kept 2, removed 1\n  Prune   done in \d+s\n", out)
+    assert re.search(r"  Check   passed, 5% of the data read, in \d+s\n", out)
     assert "$ restic check --retry-lock 2m --read-data-subset 5%" in _only_log(p)
 
 

@@ -25,3 +25,8 @@ def split_list(text: str) -> list[str]:
 def bullet_list(title: str, items: Iterable[str]) -> str:
     """`title:` followed by one indented `- item` line per item."""
     return title + ":" + "".join(f"\n  - {item}" for item in items)
+
+
+def join_under(base: str, rel: str) -> str:
+    """`rel` (a path or pattern) under `base`: `/srv/a/` + `x` -> `/srv/a/x`."""
+    return f"{base.rstrip('/')}/{rel}"
