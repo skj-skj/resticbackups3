@@ -2,12 +2,18 @@
 
 from __future__ import annotations
 
+import contextlib
 import enum
+import json
 import os
+import queue
 import re
 import subprocess
-from collections.abc import Mapping, Sequence
+import threading
+from collections import deque
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from typing import Any, TextIO
 
 from resticbackups3.errors import Rbs3Error
 
@@ -58,26 +64,140 @@ def environment(values: Mapping[str, str]) -> dict[str, str]:
     return base | {k: values[k] for k in ENV_KEYS if values.get(k)}
 
 
-def run(
-    args: Sequence[str], values: Mapping[str, str] | None = None, timeout: float = 30
-) -> Result:
-    """Run `restic <args>` with the profile's keys. Never reads the terminal."""
+def _spawn(
+    args: Sequence[str], values: Mapping[str, str] | None, bufsize: int = -1
+) -> subprocess.Popen[str]:
+    """Start `restic <args>` with the profile's keys, stdout and stderr piped as text."""
     try:
-        p = subprocess.run(
+        return subprocess.Popen(
             [BINARY, *args],
             stdin=subprocess.DEVNULL,
-            capture_output=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             text=True,
+            bufsize=bufsize,
             env=environment(values or {}),
-            timeout=timeout,
         )
     except FileNotFoundError:
         raise NotInstalled("restic is not installed") from None
     except OSError as e:  # not executable, built for another CPU, a noexec mount
         raise Rbs3Error(f"{BINARY} cannot be run ({e.strerror or e})") from None
-    except subprocess.TimeoutExpired:
-        raise Rbs3Error(f"`restic {args[0]}` did not finish within {timeout:g} seconds") from None
-    return Result(p.returncode, p.stdout, p.stderr)
+
+
+def run(
+    args: Sequence[str], values: Mapping[str, str] | None = None, timeout: float = 30
+) -> Result:
+    """Run `restic <args>` with the profile's keys. Never reads the terminal."""
+    with _spawn(args, values) as p:
+        try:
+            stdout, stderr = p.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            p.kill()
+            p.communicate()
+            raise Rbs3Error(
+                f"`restic {args[0]}` did not finish within {timeout:g} seconds"
+            ) from None
+    return Result(p.returncode, stdout, stderr)
+
+
+_KEEP_LINES = 200  # of a stream's plain text: enough for a tail, bounded for a noisy run
+
+
+def _pump(name: str, stream: TextIO, q: queue.Queue[tuple[str, str | None]]) -> None:
+    try:
+        for line in stream:
+            q.put((name, line))
+    except (ValueError, OSError):  # `_stop` closed the pipe: the run is over anyway
+        pass
+    finally:
+        q.put((name, None))
+
+
+def parse_json_line(line: str) -> dict[str, Any] | None:
+    """One `--json` message, or None for a line that is not one (restic mixes in plain text)."""
+    line = line.strip()
+    if not line.startswith("{"):
+        return None
+    try:
+        msg = json.loads(line)
+    except ValueError:
+        return None
+    return msg if isinstance(msg, dict) else None
+
+
+def stream(
+    args: Sequence[str],
+    values: Mapping[str, str],
+    on_message: Callable[[dict[str, Any]], None],
+) -> Result:
+    """Run `restic <args>` (a `--json` command) with no time limit, calling `on_message` for
+    every JSON message on stdout or stderr, in this thread, as it arrives.
+
+    restic writes progress and the summary to stdout, and errors to stderr. The returned
+    Result holds the other, plain-text lines: the last few hundred of each stream. The text of
+    an `exit_error` message (restic ≥ 0.17 sends its fatal error as one) goes into its stderr
+    too, so `Result.tail()` still says why restic failed.
+    """
+    proc = _spawn(args, values, bufsize=1)  # line-buffered: messages arrive as they happen
+    q: queue.Queue[tuple[str, str | None]] = queue.Queue()
+    text: dict[str, deque[str]] = {
+        "out": deque(maxlen=_KEEP_LINES),
+        "err": deque(maxlen=_KEEP_LINES),
+    }
+    pumps = [
+        threading.Thread(target=_pump, args=("out", proc.stdout, q), daemon=True),
+        threading.Thread(target=_pump, args=("err", proc.stderr, q), daemon=True),
+    ]
+    try:
+        for t in pumps:
+            t.start()
+        open_streams = 2
+        while open_streams:
+            name, line = q.get()
+            if line is None:
+                open_streams -= 1
+            elif (msg := parse_json_line(line)) is None:
+                text[name].append(line)
+            elif msg.get("message_type") == "exit_error":
+                text["err"].append(f"{msg.get('message', '')}\n")
+            else:
+                on_message(msg)
+        rc = proc.wait()
+    finally:
+        _stop(proc)  # Ctrl+C or an error in on_message: restic must not keep running alone
+    return Result(rc, "".join(text["out"]), "".join(text["err"]))
+
+
+def _stop(proc: subprocess.Popen[str]) -> None:
+    if proc.poll() is None:
+        proc.terminate()  # restic removes its repository lock on SIGTERM
+        try:
+            proc.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+    for f in (proc.stdout, proc.stderr):
+        if f is not None:
+            with contextlib.suppress(OSError):
+                f.close()
+
+
+def json_or_none(r: Result) -> Any:
+    """The JSON document a `--json` command printed, or None if it printed something else."""
+    try:
+        return json.loads(r.stdout)
+    except ValueError:
+        return None
+
+
+def error_lines(messages: Iterable[dict[str, Any]]) -> list[str]:
+    """The text of restic's JSON `error` messages: the message, or the item when it has none."""
+    out = []
+    for m in messages:
+        err = m.get("error")
+        text = err.get("message") if isinstance(err, dict) else err
+        out.append(str(text or m.get("item") or "unknown error").strip())
+    return out
 
 
 # --- version -------------------------------------------------------------------------------------

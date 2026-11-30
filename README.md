@@ -9,7 +9,8 @@ rbs3 backup <profile> --mail
 rbs3 cronjob <profile> "0 4 * * *" --mail --silent
 ```
 
-**Status: early development.** `rbs3 init` checks and saves a profile; backups come next.
+**Status: early development.** `rbs3 init` and `rbs3 backup` work; retention, email reports,
+restore and cron come next.
 
 ## Create a profile
 
@@ -47,6 +48,26 @@ Without `--config`, the settings are asked for one by one. The profile is saved 
 `/etc/resticbackups3/<profile>/.env` (root only, 0600) and `config.toml` (0644). After that you
 may delete your own copies, but keep `RESTIC_PASSWORD` in a password manager: without it no
 backup can be restored.
+
+## Back up
+
+```
+rbs3 backup <profile> [--silent] [--dry-run]
+```
+
+All sources go into one snapshot, tagged `rbs3` and `profile:<profile>`. Before it starts, rbs3
+removes stale repository locks and opens the repository; afterwards it shows the repository
+size, the latest snapshot's restore size and the profile's snapshot count. A relative `exclude`
+pattern is rooted at each source (`thumbs` skips `<source>/thumbs`, `**/*.tmp` any `.tmp` file
+in it); an absolute one is used as-is. If `[freshness_check]` is set, a stale or missing matching
+file is reported as a warning.
+
+- `--silent` prints nothing but errors; `--dry-run` shows what would be uploaded.
+- Each run writes `/var/log/resticbackups3/<profile>/backup/<time>.txt`, with secrets replaced
+  by `***`. Logs older than `report.log_keep_days` are removed.
+- Only one run per profile at a time: a second one exits at once.
+- Exit codes: `0` OK, `3` warning (snapshot made, but some files could not be read), `1` failed,
+  `75` another run of this profile is still going, `130` cancelled.
 
 ## Install
 

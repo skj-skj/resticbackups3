@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import sys
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -106,3 +109,71 @@ def test_tail_keeps_the_last_lines() -> None:
     r = restic.Result(1, "out", "\n".join(f"l{i}" for i in range(10)) + "\n")
     assert r.tail(2) == "l8\nl9"
     assert restic.Result(1, "only stdout\n", "").tail() == "only stdout"
+
+
+def test_stream_passes_json_from_both_streams(fake_restic: FakeRestic) -> None:
+    fake_restic.answer(
+        "backup",
+        rc=3,
+        stdout='{"message_type":"status"}\nplain text\n{"message_type":"summary"}\n',
+        stderr='{"message_type":"error","error":{"message":"bad\\n"},"item":"/x"}\noops\n',
+    )
+    got: list[str] = []
+    r = restic.stream(["backup", "--json"], VALUES, lambda m: got.append(m["message_type"]))
+    assert r.returncode == 3
+    assert sorted(got) == ["error", "status", "summary"]
+    assert r.stdout == "plain text\n" and r.stderr == "oops\n"
+
+
+def test_stream_keeps_the_exit_error_text_for_the_tail(fake_restic: FakeRestic) -> None:
+    msg = '{"message_type":"exit_error","code":12,"message":"Fatal: wrong password"}\n'
+    fake_restic.answer("backup", rc=12, stderr=msg)
+    got: list[object] = []
+    r = restic.stream(["backup", "--json"], VALUES, got.append)
+    assert r.tail() == "Fatal: wrong password" and got == []
+
+
+@pytest.mark.filterwarnings("error::pytest.PytestUnhandledThreadExceptionWarning")
+def test_stream_stops_restic_when_the_callback_raises(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Plenty of output still in the pipe when restic is stopped, then a long wait.
+    slow = tmp_path / "slow-restic"
+    script = (
+        "import sys, time\n"
+        'sys.stdout.write(\'{"message_type":"status"}\\n\' * 20000)\n'
+        "sys.stdout.flush()\n"
+        "time.sleep(60)\n"
+    )
+    slow.write_text(f"#!{sys.executable}\n{script}")
+    slow.chmod(0o755)
+    monkeypatch.setattr(restic, "BINARY", str(slow))
+
+    def boom(_msg: object) -> None:
+        raise RuntimeError("boom")
+
+    start = time.monotonic()
+    with pytest.raises(RuntimeError):
+        restic.stream(["backup", "--json"], VALUES, boom)
+    assert time.monotonic() - start < 20  # terminated, not waited out
+    for t in threading.enumerate():  # an exception in a pump thread must surface in this test
+        if "_pump" in t.name:
+            t.join(timeout=5)
+
+
+@pytest.mark.parametrize(
+    ("msg", "line"),
+    [
+        ({"error": {"message": "open /a: denied\n"}, "item": "/a"}, "open /a: denied"),
+        ({"error": {}, "item": "/b"}, "/b"),  # restic 0.16 can send an empty error object
+        ({}, "unknown error"),
+    ],
+)
+def test_error_lines(msg: dict[str, object], line: str) -> None:
+    assert restic.error_lines([msg]) == [line]
+
+
+def test_parse_json_line() -> None:
+    assert restic.parse_json_line('{"a": 1}\n') == {"a": 1}
+    assert restic.parse_json_line("[1]") is None
+    assert restic.parse_json_line("{broken") is None
