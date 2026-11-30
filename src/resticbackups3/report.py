@@ -89,6 +89,7 @@ class Report:
     warnings: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
     this_run: Rows = field(default_factory=list)
+    maintenance: Rows = field(default_factory=list)
     repository: Rows = field(default_factory=list)
     log_path: Path | None = None
     host: str = field(default_factory=socket.gethostname)
@@ -135,6 +136,7 @@ def render_text(r: Report) -> str:
     lines = [r.subject(), f"Started {r.started:%Y-%m-%d %H:%M:%S %Z}"]
     for block in (
         _section("This run", r.this_run),
+        _section("Maintenance", r.maintenance),
         _section("Repository", r.repository),
         _bullets("Errors", r.errors),
         _bullets("Warnings", r.warnings),

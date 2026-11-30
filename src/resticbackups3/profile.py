@@ -12,6 +12,8 @@ from resticbackups3.errors import Rbs3Error
 
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
 RESERVED = frozenset({"rm", "list", "all"})
+# Every snapshot rbs3 makes carries both tags; snapshots are selected by the profile tag only.
+TAG = "rbs3"
 
 _KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _SAFE_VALUE_RE = re.compile(r"^[A-Za-z0-9_@%+=:,./-]*$")
@@ -28,6 +30,11 @@ def check_name(name: str) -> str | None:
             "digits, '-' and '_', starting with a letter or digit"
         )
     return None
+
+
+def snapshot_tag(name: str) -> str:
+    """The tag that selects profile `name`'s snapshots: `profile:<name>`."""
+    return f"profile:{name}"
 
 
 # --- .env -------------------------------------------------------------------------------------

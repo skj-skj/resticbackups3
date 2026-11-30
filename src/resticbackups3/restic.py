@@ -8,6 +8,7 @@ import json
 import os
 import queue
 import re
+import signal
 import subprocess
 import threading
 from collections import deque
@@ -16,10 +17,19 @@ from dataclasses import dataclass
 from typing import Any, TextIO
 
 from resticbackups3.errors import Rbs3Error
+from resticbackups3.report import human_duration
 
 BINARY = "restic"
 MIN_VERSION = (0, 16, 0)
 REPO_TIMEOUT = 300  # seconds for one call that talks to the repository
+# prune and check: hours on a big repository, but a hung one must not keep the profile's lock
+# (and so every later cron run) forever.
+LONG_TIMEOUT = 12 * 3600
+STOP_GRACE = 30  # seconds restic gets to remove its lock after SIGINT, before SIGKILL
+# How long a command that writes to the repository (backup, forget, prune, check) waits for
+# another restic run's lock: a backup or prune of another profile in the same repository, a
+# manual restic command. Below REPO_TIMEOUT, so forget fails on the lock, not on the timeout.
+RETRY_LOCK = "2m"
 
 # The profile keys restic reads from its environment.
 ENV_KEYS = (
@@ -87,15 +97,23 @@ def _spawn(
 def run(
     args: Sequence[str], values: Mapping[str, str] | None = None, timeout: float = 30
 ) -> Result:
-    """Run `restic <args>` with the profile's keys. Never reads the terminal."""
+    """Run `restic <args>` with the profile's keys. Never reads the terminal.
+
+    On a timeout restic is stopped as Ctrl+C would stop it, so it removes its repository lock.
+    """
     with _spawn(args, values) as p:
         try:
             stdout, stderr = p.communicate(timeout=timeout)
         except subprocess.TimeoutExpired:
-            p.kill()
-            p.communicate()
+            p.send_signal(signal.SIGINT)
+            try:
+                p.communicate(timeout=STOP_GRACE)  # reading on, so a full pipe cannot block it
+            except subprocess.TimeoutExpired:
+                p.kill()
+                p.communicate()
             raise Rbs3Error(
-                f"`restic {args[0]}` did not finish within {timeout:g} seconds"
+                f"`restic {args[0]}` did not finish within {human_duration(timeout)}, so it was "
+                "stopped"
             ) from None
     return Result(p.returncode, stdout, stderr)
 
@@ -170,9 +188,10 @@ def stream(
 
 def _stop(proc: subprocess.Popen[str]) -> None:
     if proc.poll() is None:
-        proc.terminate()  # restic removes its repository lock on SIGTERM
+        # SIGINT, not SIGTERM: restic 0.16 leaves its repository lock behind on SIGTERM.
+        proc.send_signal(signal.SIGINT)
         try:
-            proc.wait(timeout=30)
+            proc.wait(timeout=STOP_GRACE)
         except subprocess.TimeoutExpired:
             proc.kill()
             proc.wait()
@@ -180,6 +199,31 @@ def _stop(proc: subprocess.Popen[str]) -> None:
         if f is not None:
             with contextlib.suppress(OSError):
                 f.close()
+
+
+_LOCKED_RE = re.compile(r"repository is already locked[^\n\\\"]*")
+
+
+def failure_reason(r: Result) -> str:
+    """Why a failed restic command failed, in a line or three; "" when restic said nothing.
+
+    A lock held by another restic run gets its own words: restic's last lines then are only
+    "lock was created at …" and "the `unlock` command can be used to remove stale locks", which
+    is the wrong advice for a lock that is not stale. restic ≥ 0.17 reports a `--json`
+    command's error as an `exit_error` JSON line; its message is used instead of the raw JSON.
+    """
+    if locked := _LOCKED_RE.search(r.stderr):
+        why = f"another restic run still held the lock after {RETRY_LOCK}: {locked.group(0)}"
+        return why.strip()
+    tail = r.tail(3)
+    try:
+        doc = json.loads(tail.splitlines()[-1]) if tail else None
+    except ValueError:
+        doc = None
+    if isinstance(doc, dict) and doc.get("message_type") == "exit_error":
+        message = str(doc.get("message", "")).strip()
+        tail = message.splitlines()[0] if message else ""
+    return tail
 
 
 def json_or_none(r: Result) -> Any:

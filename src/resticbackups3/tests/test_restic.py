@@ -177,3 +177,100 @@ def test_parse_json_line() -> None:
     assert restic.parse_json_line('{"a": 1}\n') == {"a": 1}
     assert restic.parse_json_line("[1]") is None
     assert restic.parse_json_line("{broken") is None
+
+
+# Real stderr of a forget that found the repository locked by another run.
+LOCKED_016 = """repo already locked, waiting up to 2m0s for the lock
+unable to create lock in backend: repository is already locked by PID 30725 on vps by root
+lock was created at 2026-11-30 06:11:09 (2m4.46977729s ago)
+storage ID f4adcfc3
+the `unlock` command can be used to remove stale locks
+"""
+LOCKED_020 = (
+    '{"message_type":"exit_error","code":11,"message":"unable to create lock in backend: '
+    "repository is already locked exclusively by PID 5877 on vps by root (UID 0, GID 0)\\n"
+    "lock was created at 2026-11-30 06:14:21 (3.369283212s ago)\\nstorage ID 8616689a\\n"
+    'the `unlock` command can be used to remove stale locks"}\n'
+)
+
+
+@pytest.mark.parametrize(
+    ("stderr", "text"),
+    [
+        (
+            LOCKED_016,
+            "another restic run still held the lock after 2m: repository is already "
+            "locked by PID 30725 on vps by root",
+        ),
+        (
+            LOCKED_020,
+            "another restic run still held the lock after 2m: repository is already "
+            "locked exclusively by PID 5877 on vps by root (UID 0, GID 0)",
+        ),
+        (
+            '{"message_type":"exit_error","code":1,"message":"Fatal: boom\\nmore"}\n',
+            "Fatal: boom",
+        ),
+        ('{"message_type":"exit_error","code":1,"message":""}\n', ""),
+        (
+            "a\nb\nc\nFatal: repository contains errors\n",
+            "b\nc\nFatal: repository contains errors",
+        ),
+        ("", ""),
+    ],
+)
+def test_failure_reason(stderr: str, text: str) -> None:
+    assert restic.failure_reason(restic.Result(1, "", stderr)) == text
+
+
+def _script(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, body: str) -> Path:
+    """A `restic` that runs `body`; it touches `<tmp>/got-sigint` when SIGINT reaches it."""
+    fake = tmp_path / "fake-restic"
+    header = f"import signal, sys, time\nMARK = {str(tmp_path / 'got-sigint')!r}\n"
+    fake.write_text(f"#!{sys.executable}\n{header}{body}")
+    fake.chmod(0o755)
+    monkeypatch.setattr(restic, "BINARY", str(fake))
+    return tmp_path / "got-sigint"
+
+
+def test_timeout_stops_restic_with_sigint(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # SIGINT, as Ctrl+C: restic 0.16 removes its repository lock on it, but not on SIGTERM.
+    body = (
+        "def stop(*_):\n    open(MARK, 'w').close()\n    sys.exit(130)\n"
+        "signal.signal(signal.SIGINT, stop)\ntime.sleep(60)\n"
+    )
+    mark = _script(tmp_path, monkeypatch, body)
+    with pytest.raises(Rbs3Error, match=r"`restic prune` did not finish within 1s, so it was"):
+        restic.run(["prune"], VALUES, timeout=1)
+    assert mark.exists()
+
+
+def test_timeout_kills_a_restic_that_ignores_sigint(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mark = _script(tmp_path, monkeypatch, "signal.signal(signal.SIGINT, signal.SIG_IGN)\n")
+    mark.write_text("")  # not used: this restic ignores SIGINT
+    (tmp_path / "fake-restic").write_text(
+        (tmp_path / "fake-restic").read_text() + "time.sleep(60)\n"
+    )
+    monkeypatch.setattr(restic, "STOP_GRACE", 0.5)
+    start = time.monotonic()
+    with pytest.raises(Rbs3Error, match="did not finish"):
+        restic.run(["check"], VALUES, timeout=0.5)
+    assert time.monotonic() - start < 10  # killed after the grace period, not waited out
+
+
+def test_stream_stops_restic_with_sigint(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    body = (
+        "def stop(*_):\n    open(MARK, 'w').close()\n    sys.exit(130)\n"
+        "signal.signal(signal.SIGINT, stop)\n"
+        'print(\'{"message_type":"status"}\', flush=True)\ntime.sleep(60)\n'
+    )
+    mark = _script(tmp_path, monkeypatch, body)
+
+    def boom(_msg: object) -> None:
+        raise RuntimeError("boom")
+
+    with pytest.raises(RuntimeError):
+        restic.stream(["backup", "--json"], VALUES, boom)
+    assert mark.exists()
