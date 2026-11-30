@@ -2,6 +2,15 @@
 
 <!-- version list -->
 
+## v0.6.0 (2026-11-30)
+
+### Features
+
+- Rbs3 restore, restore --test and rbs3 snapshots
+  ([#7](https://github.com/skj-skj/resticbackups3/pull/7),
+  [`bc2d154`](https://github.com/skj-skj/resticbackups3/commit/bc2d15440fa3e4c348d35b497ebd3e2606a194a7))
+
+
 ## v0.5.0 (2026-11-30)
 
 ### Features
