@@ -2,6 +2,15 @@
 
 <!-- version list -->
 
+## v0.7.0 (2026-11-30)
+
+### Features
+
+- Rbs3 cronjob, status, list, update-profile, update-config, doctor, delete-profile and adopt
+  ([#8](https://github.com/skj-skj/resticbackups3/pull/8),
+  [`c163825`](https://github.com/skj-skj/resticbackups3/commit/c163825a45d1e6e01dae7aaf849a71105e593918))
+
+
 ## v0.6.0 (2026-11-30)
 
 ### Features
