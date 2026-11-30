@@ -257,3 +257,41 @@ def test_restore_test_finds_a_dump_that_is_a_source_of_its_own(
     assert cli.main(["backup", "it", "--silent"]) in CLEAN_BACKUP
     assert cli.main(["restore", "it", "--test", "--silent"]) == 0
     assert "Freshness check passed on the restored copy" in _last_log("restore-test")
+
+
+def test_adopt_status_and_doctor_end_to_end(
+    values: dict[str, str], tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Snapshots made by plain restic (the pre-rbs3 script's way) become the profile's."""
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "a.txt").write_text("old")
+    _init_profile(values, tmp_path, [src])
+    old = ["backup", "--tag", "immich", "--host", "oldvps", str(src)]
+    assert restic.run(old, values, timeout=120).returncode in CLEAN_BACKUP
+    no_tty = FakePrompter([], interactive=False)
+    assert cli.main(["adopt", "it", "--tag", "immich", "--host", "oldvps", "--yes"], no_tty) == 0
+    r = restic.run(["snapshots", "--json", "--tag", "rbs3,profile:it"], values, timeout=120)
+    (snap,) = json.loads(r.stdout)
+    assert set(snap["tags"]) == {"immich", "rbs3", "profile:it"}
+    assert cli.main(["adopt", "it", "--tag", "immich", "--yes"], no_tty) == 0  # nothing left
+
+    assert cli.main(["backup", "it", "--silent"]) in CLEAN_BACKUP
+    capsys.readouterr()
+    assert cli.main(["status", "it"]) == 0
+    out = capsys.readouterr().out
+    assert "Snapshots (profile:it)" in out and "Size" in out and "could not" not in out
+
+    capsys.readouterr()
+    assert cli.main(["doctor", "it"], no_tty) == 0
+    assert "repository exists, password OK" in capsys.readouterr().out
+
+
+def test_update_profile_checks_the_new_password(values: dict[str, str], tmp_path: Path) -> None:
+    src = tmp_path / "src"
+    src.mkdir()
+    _init_profile(values, tmp_path, [src])
+    no_tty = FakePrompter([], interactive=False)
+    rc = cli.main(["update-profile", "it", "--restic-password", "not-the-password"], no_tty)
+    assert rc == 1  # the repository refuses it, and nothing is saved
+    assert profile.load_env("it")["RESTIC_PASSWORD"] == values["RESTIC_PASSWORD"]

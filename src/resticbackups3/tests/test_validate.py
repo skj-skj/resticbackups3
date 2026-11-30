@@ -241,6 +241,14 @@ def test_missing_repo_without_tty_needs_yes(fake_restic: FakeRestic) -> None:
     assert validate.check_repo(VALUES, FakePrompter([], interactive=False), yes=True).ok
 
 
+def test_missing_repo_is_not_offered_when_read_only(fake_restic: FakeRestic) -> None:
+    """doctor: a repository that went missing is reported, never replaced by an empty one."""
+    _missing(fake_restic)
+    o = validate.check_repo(VALUES, FakePrompter([]), yes=True, offer_create=False)
+    assert not o.ok and "was the repository deleted" in o.detail
+    assert "init" not in [c["args"][0] for c in fake_restic.calls]
+
+
 def test_failed_create_is_reported(fake_restic: FakeRestic) -> None:
     _missing(fake_restic)
     fake_restic.answer("init", rc=1, stderr="Fatal: create key in repository failed\n")
@@ -381,6 +389,14 @@ def test_run_all_sends_a_test_email_when_asked(monkeypatch: pytest.MonkeyPatch) 
     monkeypatch.setattr(validate.mailer, "send", lambda values, msg: sent.append(msg["Subject"]))
     assert validate.run_all(SMTP, "demo", FakePrompter([("test email", True)]), yes=False)
     assert sent == ["rbs3 demo: test email"]
+
+
+def test_run_all_read_only_logs_in_but_sends_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    ran = _stub(monkeypatch)
+    sent: list[object] = []
+    monkeypatch.setattr(validate.mailer, "send", lambda *a: sent.append(a))
+    assert validate.run_all(SMTP, "demo", FakePrompter([]), yes=True, read_only=True)
+    assert "smtp" in ran and sent == []  # FakePrompter([]) also fails on any question
 
 
 def test_run_all_fails_when_the_test_email_fails(monkeypatch: pytest.MonkeyPatch) -> None:

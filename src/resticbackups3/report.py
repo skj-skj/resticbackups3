@@ -154,7 +154,8 @@ class Report:
         )
 
 
-def _section(title: str, rows: Rows) -> list[str]:
+def section(title: str, rows: Rows) -> list[str]:
+    """`title:` and one `  key  value` line per row, the keys padded to one width."""
     if not rows:
         return []
     width = max(len(k) for k, _ in rows)
@@ -170,9 +171,9 @@ def render_text(r: Report) -> str:
     """The plain-text summary: the console prints it at the end, and the log ends with it."""
     lines = [r.subject(), f"Started {r.started:%Y-%m-%d %H:%M:%S %Z}"]
     for block in (
-        _section("This run", r.this_run),
-        _section("Maintenance", r.maintenance),
-        _section("Repository", r.repository),
+        section("This run", r.this_run),
+        section("Maintenance", r.maintenance),
+        section("Repository", r.repository),
         _bullets("Errors", r.errors),
         _bullets("Warnings", r.warnings),
     ):

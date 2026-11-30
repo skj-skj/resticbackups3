@@ -124,12 +124,15 @@ class TerminalPrompter:
     def ask(self, question: str, default: str | None = None) -> str:
         if default is None:
             return Prompt.ask(escape(question), console=out)
-        return Prompt.ask(escape(question), default=default, console=out)
+        # An empty default ("Enter keeps it", "empty to finish") is not worth a `()`.
+        return Prompt.ask(
+            escape(question), default=default, show_default=bool(default), console=out
+        )
 
     def secret(self, question: str, confirm: bool = False) -> str:
         while True:
             first = Prompt.ask(escape(question), password=True, console=out)
-            if not confirm:
+            if not confirm or not first:  # nothing typed (Enter keeps it): nothing to confirm
                 return first
             again = Prompt.ask(f"{escape(question)} (again)", password=True, console=out)
             if first == again:

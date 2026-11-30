@@ -226,3 +226,26 @@ def test_required_lists_follow_the_keys() -> None:
         "MAIL_TO",
     ]
     assert creds.mask("SMTP_PASSWORD", "anything") == "********"
+
+
+def test_given_values_go_over_the_current_ones(tmp_path: Path) -> None:
+    f = _env_file(tmp_path, {"AWS_SECRET_ACCESS_KEY": "rotated"})
+    g = creds.gather(
+        flags=_flags(MAIL_TO=""),
+        env_file=f,
+        use_environment=False,
+        prompter=FakePrompter([], interactive=False),
+        current=BASE | {"MAIL_TO": "a@example.com"},
+    )
+    assert g.values == BASE | {"AWS_SECRET_ACCESS_KEY": "rotated", "AWS_DEFAULT_REGION": "auto"}
+
+
+def test_changed_keys_and_summary_rows() -> None:
+    new = BASE | {"AWS_ACCESS_KEY_ID": "AKIANEWKEY99"}
+    old = BASE | {"SMTP_SERVER": "smtp.example.com"}
+    changed = creds.changed_keys(old, new)
+    assert changed == ["AWS_ACCESS_KEY_ID", "SMTP_SERVER"]
+    rows = dict(creds.summary_rows(new, changed))
+    assert rows["AWS_ACCESS_KEY_ID"] == "AKIA…99 (changed)"
+    assert rows["RESTIC_PASSWORD"] == "********"
+    assert rows["SMTP_SERVER"] == "(removed)" and rows["Email reports"] == "off"

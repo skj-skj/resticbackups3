@@ -30,3 +30,11 @@ def bullet_list(title: str, items: Iterable[str]) -> str:
 def join_under(base: str, rel: str) -> str:
     """`rel` (a path or pattern) under `base`: `/srv/a/` + `x` -> `/srv/a/x`."""
     return f"{base.rstrip('/')}/{rel}"
+
+
+def columns(cells: list[list[str]]) -> list[str]:
+    """Rows of cells as lines, each column as wide as its widest cell."""
+    widths = [max(len(row[i]) for row in cells) for i in range(len(cells[0]))]
+    return [
+        "  ".join(c.ljust(w) for c, w in zip(row, widths, strict=True)).rstrip() for row in cells
+    ]

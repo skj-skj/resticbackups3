@@ -1,6 +1,12 @@
-"""The error type every command reports as `error: …` with exit code 1."""
+"""The error types, and the exit codes every command returns (restic's convention)."""
 
 from __future__ import annotations
+
+EXIT_OK = 0
+EXIT_FAILED = 1
+EXIT_USAGE = 2  # argparse's
+EXIT_LOCKED = 75  # EX_TEMPFAIL: another run of this profile holds the lock
+EXIT_CANCELLED = 130  # Ctrl+C, or a "no" at a prompt
 
 
 class Rbs3Error(Exception):

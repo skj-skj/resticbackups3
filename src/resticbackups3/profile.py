@@ -119,14 +119,39 @@ def load_env(name: str) -> dict[str, str]:
     return parse_env(paths.read_text(p.env, "profile file"), str(p.env))
 
 
-def save(name: str, env_text: str, config_text: str) -> paths.ProfilePaths:
-    """Create the profile's directories and write config.toml (0644), then .env (0600)."""
+def names() -> list[str]:
+    """Every profile that has a settings dir, by name."""
+    base = paths.etc_base()
+    if not base.is_dir():
+        return []
+    return sorted(d.name for d in base.iterdir() if d.is_dir() and check_name(d.name) is None)
+
+
+def _make_dirs(name: str) -> paths.ProfilePaths:
     p = paths.profile_paths(name)
     for base in (paths.etc_base(), paths.state_base(), paths.log_base()):
         paths.ensure_dir(base, paths.DIR_MODE)
     paths.ensure_dir(p.etc, paths.DIR_MODE)
     paths.ensure_dir(p.state, paths.DIR_MODE)
     paths.ensure_dir(p.log, paths.LOG_DIR_MODE)
+    return p
+
+
+def save_config(name: str, config_text: str) -> paths.ProfilePaths:
+    """Write the profile's config.toml (0644), creating its directories if needed."""
+    p = _make_dirs(name)
     paths.atomic_write(p.config, config_text, paths.PUBLIC_MODE)
+    return p
+
+
+def save_env(name: str, env_text: str) -> paths.ProfilePaths:
+    """Write the profile's .env (0600, root's), creating its directories if needed."""
+    p = _make_dirs(name)
     paths.atomic_write(p.env, env_text, paths.SECRET_MODE)
     return p
+
+
+def save(name: str, env_text: str, config_text: str) -> paths.ProfilePaths:
+    """Create the profile's directories and write config.toml (0644), then .env (0600)."""
+    save_config(name, config_text)
+    return save_env(name, env_text)

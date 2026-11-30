@@ -7,7 +7,7 @@ finds them. Everything here works on restic 0.16: the sizes come from `restic ls
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, tzinfo
 from pathlib import PurePosixPath
@@ -18,6 +18,7 @@ from resticbackups3.errors import Rbs3Error
 from resticbackups3.report import count, human_bytes, short_id
 from resticbackups3.restic import parse_time
 from resticbackups3.runner import Run
+from resticbackups3.utils import columns
 
 LATEST = "latest"
 SHOWN = 10  # snapshots listed before the "restore latest?" question
@@ -30,6 +31,7 @@ class Snapshot:
     host: str
     paths: list[str]
     size: int | None = None  # what the backup read; restic ≥ 0.17 only
+    tags: tuple[str, ...] = ()
 
     @classmethod
     def from_json(cls, data: dict[str, Any]) -> Snapshot:
@@ -41,6 +43,7 @@ class Snapshot:
             host=str(data.get("hostname", "")),
             paths=[str(p) for p in data.get("paths", [])],
             size=size if isinstance(size, int) else None,
+            tags=tuple(str(t) for t in data.get("tags") or ()),
         )
 
     @property
@@ -90,14 +93,6 @@ def list_for(run: Run) -> list[Snapshot]:
     return snaps
 
 
-def _columns(cells: list[list[str]]) -> list[str]:
-    """Rows of cells as lines, each column as wide as its widest cell."""
-    widths = [max(len(row[i]) for row in cells) for i in range(len(cells[0]))]
-    return [
-        "  ".join(c.ljust(w) for c, w in zip(row, widths, strict=True)).rstrip() for row in cells
-    ]
-
-
 def table(snaps: list[Snapshot], tz: tzinfo, *, numbered: bool = False) -> list[str]:
     """`snaps` as aligned lines under a header, newest first. With `numbered`, a `#` column
     counts from 1 (the latest); the size column shows only when restic gave sizes (≥ 0.17)."""
@@ -110,7 +105,7 @@ def table(snaps: list[Snapshot], tz: tzinfo, *, numbered: bool = False) -> list[
     for n, s in enumerate(reversed(snaps), 1):
         size = human_bytes(s.size) if s.size is not None else "?"
         cells.append(row(str(n), s.short, f"{s.time.astimezone(tz):%Y-%m-%d %H:%M}", s.host, size))
-    return _columns(cells)
+    return columns(cells)
 
 
 def pick(snaps: list[Snapshot], answer: str, shown: int) -> Snapshot:
@@ -184,15 +179,19 @@ def scan(run: Run, snapshot_id: str, roots: list[str]) -> Scan:
 # --- rbs3 snapshots ------------------------------------------------------------------------------
 
 
+def fetch(name: str, values: Mapping[str, str]) -> list[Snapshot]:
+    """Profile `name`'s snapshots, oldest first, outside a run (no lock, no log)."""
+    r = restic.run(list_args(name), values, timeout=restic.REPO_TIMEOUT)
+    return from_result(r, values["RESTIC_REPOSITORY"])
+
+
 def show(name: str) -> int:
     """`rbs3 snapshots <profile>`: every snapshot of the profile, newest first.
 
     Only reads, so it takes no lock and writes no log: it may run beside a backup.
     """
     p = profile.require(name)
-    values = profile.load_env(name)
-    r = restic.run(list_args(name), values, timeout=restic.REPO_TIMEOUT)
-    snaps = from_result(r, values["RESTIC_REPOSITORY"])
+    snaps = fetch(name, profile.load_env(name))
     if not snaps:
         ui.info(none_yet(name))
         return 0

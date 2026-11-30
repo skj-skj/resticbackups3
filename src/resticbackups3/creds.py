@@ -8,13 +8,14 @@ from __future__ import annotations
 
 import os
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
 from resticbackups3 import profile, ui
 from resticbackups3.errors import Rbs3Error
+from resticbackups3.report import Rows
 from resticbackups3.ui import Prompter
 from resticbackups3.utils import parse_int, split_list
 
@@ -105,10 +106,17 @@ def gather(
     use_environment: bool,
     prompter: Prompter,
     environ: Mapping[str, str] | None = None,
+    current: Mapping[str, str] | None = None,
 ) -> Gathered:
-    """Merge the given sources, then prompt for what is missing. Does not validate."""
+    """Merge the given sources over `current` (the saved values, for update-profile), then
+    prompt for what is missing. Does not validate.
+
+    With nothing given on a terminal every key is asked for, each with its current value (or
+    its default) as the answer Enter gives. A value given as empty removes an optional key:
+    `--smtp-server ''` turns email off.
+    """
     ignored: list[str] = []
-    merged: dict[str, str] = {}
+    merged: dict[str, str] = dict(current or {})
     if use_environment:
         merged.update(_from_environment(os.environ if environ is None else environ))
     if env_file is not None:
@@ -118,7 +126,10 @@ def gather(
     secret_flags = [flag_name(k) for k in KEY_NAMES if k in given_flags and k in SECRET_NAMES]
 
     nothing_given = not use_environment and env_file is None and not given_flags
-    values = _complete(merged, prompter, full_interactive=nothing_given)
+    if nothing_given and prompter.interactive:
+        values = _ask_all(prompter, dict(current or {}))
+    else:
+        values = _complete(merged, prompter)
     return Gathered(values, ignored, secret_flags)
 
 
@@ -139,41 +150,49 @@ def apply_defaults(values: dict[str, str]) -> None:
 
 
 def _ask(key: str, prompter: Prompter, default: str | None = None) -> str:
+    """Ask for `key`; Enter gives `default`. A default that must not be shown (a secret, an
+    access key) is named masked in the question instead."""
     k = BY_NAME[key]
+    hidden = bool(default) and (k.secret or k.mask != "full")
+    label = f"{k.label} [{mask(key, default or '')}, Enter keeps it]" if hidden else k.label
     while True:
-        value = (
-            prompter.secret(k.label, confirm=k.confirm)
-            if k.secret
-            else prompter.ask(k.label, default=default)
-        ).strip()
+        if k.secret:
+            value = prompter.secret(label, confirm=k.confirm).strip()
+        else:
+            value = prompter.ask(label, default="" if hidden else default).strip()
+        if hidden and not value:
+            return default or ""
         if value or not k.required:
             return value
         ui.warn(f"{key} is required")
 
 
-def _complete(
-    merged: dict[str, str], prompter: Prompter, *, full_interactive: bool
-) -> dict[str, str]:
-    values = {k: v for k, v in merged.items() if v != ""}
-    if full_interactive and prompter.interactive:
-        for key in REQUIRED:
-            values[key] = _ask(key, prompter)
-        values["AWS_DEFAULT_REGION"] = _ask("AWS_DEFAULT_REGION", prompter, default=DEFAULT_REGION)
-        if prompter.confirm("Configure email reports?", default=True):
-            values["SMTP_SERVER"] = _ask("SMTP_SERVER", prompter)
-            port = _ask("SMTP_PORT", prompter, default="587")
-            values["SMTP_PORT"] = port
-            security = "ssl" if port == "465" else "starttls"
-            values["SMTP_SECURITY"] = _ask("SMTP_SECURITY", prompter, default=security)
-            values["SMTP_USER"] = _ask("SMTP_USER", prompter)
-            values["SMTP_PASSWORD"] = _ask("SMTP_PASSWORD", prompter)
-            values["MAIL_TO"] = _ask("MAIL_TO", prompter, default=values["SMTP_USER"])
-            mail_from = _ask("MAIL_FROM", prompter, default=values["SMTP_USER"])
-            if mail_from != values["SMTP_USER"]:
-                values["MAIL_FROM"] = mail_from
-        apply_defaults(values)
-        return values
+def _ask_all(prompter: Prompter, current: dict[str, str]) -> dict[str, str]:
+    """Ask for every key, `current`'s value (or the default) being what Enter gives."""
+    values = {key: _ask(key, prompter, current.get(key)) for key in REQUIRED}
+    region = current.get("AWS_DEFAULT_REGION", DEFAULT_REGION)
+    values["AWS_DEFAULT_REGION"] = _ask("AWS_DEFAULT_REGION", prompter, region)
+    had_mail = bool(current.get("SMTP_SERVER"))
+    if prompter.confirm("Configure email reports?", default=had_mail or not current):
+        values["SMTP_SERVER"] = _ask("SMTP_SERVER", prompter, current.get("SMTP_SERVER"))
+        port = _ask("SMTP_PORT", prompter, current.get("SMTP_PORT", "587"))
+        values["SMTP_PORT"] = port
+        security = current.get("SMTP_SECURITY") or ("ssl" if port == "465" else "starttls")
+        values["SMTP_SECURITY"] = _ask("SMTP_SECURITY", prompter, security)
+        values["SMTP_USER"] = _ask("SMTP_USER", prompter, current.get("SMTP_USER"))
+        values["SMTP_PASSWORD"] = _ask("SMTP_PASSWORD", prompter, current.get("SMTP_PASSWORD"))
+        user = values["SMTP_USER"]
+        values["MAIL_TO"] = _ask("MAIL_TO", prompter, current.get("MAIL_TO", user))
+        mail_from = _ask("MAIL_FROM", prompter, current.get("MAIL_FROM", user))
+        if mail_from != user:
+            values["MAIL_FROM"] = mail_from
+    apply_defaults(values)
+    return values
 
+
+def _complete(merged: dict[str, str], prompter: Prompter) -> dict[str, str]:
+    """`merged` with defaults, and with each required key still missing asked for."""
+    values = {k: v for k, v in merged.items() if v != ""}
     apply_defaults(values)
     missing = _missing(values)
     if missing and not prompter.interactive:
@@ -185,6 +204,11 @@ def _complete(
         values[key] = _ask(key, prompter)
     apply_defaults(values)
     return values
+
+
+def changed_keys(old: Mapping[str, str], new: Mapping[str, str]) -> list[str]:
+    """The keys whose value differs between `old` and `new` (added and removed ones too)."""
+    return [k for k in KEY_NAMES if old.get(k) != new.get(k)]
 
 
 def validate(values: Mapping[str, str]) -> list[str]:
@@ -254,6 +278,19 @@ def parse_repository(repo: str) -> S3Repo:
             f"RESTIC_REPOSITORY {repo!r} needs a host and a bucket: s3:https://<host>/<bucket>"
         )
     return S3Repo(f"{scheme}://{host}", bucket, prefix.strip("/"))
+
+
+def summary_rows(values: Mapping[str, str], changed: Sequence[str] = ()) -> Rows:
+    """The credentials as report rows, masked; a key in `changed` is marked so."""
+    rows = [
+        (key, mask(key, values[key]) + (" (changed)" if key in changed else ""))
+        for key in KEY_NAMES
+        if key in values
+    ]
+    rows += [(key, "(removed)") for key in changed if key not in values]
+    if "SMTP_SERVER" not in values:
+        rows.append(("Email reports", "off"))
+    return rows
 
 
 def mask(key: str, value: str) -> str:

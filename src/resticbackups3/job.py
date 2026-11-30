@@ -22,8 +22,6 @@ from resticbackups3.state import State
 
 Steps = Callable[[Run, Config, State], None]
 
-EXIT_LOCKED = 75  # EX_TEMPFAIL: another run of this profile holds the lock
-
 
 @dataclass(frozen=True)
 class Job:
@@ -56,11 +54,16 @@ def preflight(run: Run) -> None:
 # --- before the run ------------------------------------------------------------------------------
 
 
+def zone_of(cfg: Config | None) -> tzinfo:
+    """`cfg`'s report.timezone; the system's without a config (it could not be read)."""
+    return zone(cfg.report.timezone if cfg is not None else "")
+
+
 def profile_zone(p: paths.ProfilePaths) -> tzinfo:
     """The profile's report.timezone, or the system's when the config cannot be read (a run
     that stopped early may have stopped on the config)."""
     try:
-        return zone(config.load_file(p.config).report.timezone)
+        return zone_of(config.load_file(p.config))
     except (Rbs3Error, KeyError, ValueError):
         return zone("")
 
@@ -92,6 +95,23 @@ def load_config(p: paths.ProfilePaths) -> Config:
     if not p.config.exists():
         raise Rbs3Error(f"profile {p.name!r} has no {p.config}; run `rbs3 init {p.name}` again")
     return config.load_file(p.config)
+
+
+def config_or_problem(p: paths.ProfilePaths) -> tuple[Config | None, str]:
+    """The profile's config, or None and why it cannot be used: for the commands that report
+    on a profile (status, list, doctor), where a broken file is news, not a failure."""
+    try:
+        return load_config(p), ""
+    except Rbs3Error as e:
+        return None, str(e)
+
+
+def state_or_problem(p: paths.ProfilePaths) -> tuple[State, str]:
+    """The profile's state (empty when it cannot be read), and why it cannot be."""
+    try:
+        return state.load(p.state_file), ""
+    except Rbs3Error as e:
+        return State(), str(e)
 
 
 # --- state.json ----------------------------------------------------------------------------------

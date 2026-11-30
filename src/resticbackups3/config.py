@@ -16,6 +16,7 @@ from typing import Any, TypeVar
 
 from resticbackups3 import paths, ui
 from resticbackups3.errors import Rbs3Error
+from resticbackups3.report import Rows
 from resticbackups3.ui import Prompter
 from resticbackups3.utils import bullet_list, parse_int
 
@@ -352,6 +353,43 @@ def warnings(cfg: Config) -> list[str]:
     ]
 
 
+# --- describing ---------------------------------------------------------------------------------
+
+
+def prune_rule(m: Maintenance) -> str:
+    """The prune rule in words: `on sun, at least 7 days apart`."""
+    day = f"on {m.prune_weekday}" if m.prune_weekday else "on any day"
+    if m.prune_interval_days:
+        return f"{day}, at least {m.prune_interval_days} day(s) apart"
+    return f"every run {day}" if m.prune_weekday else "every run"
+
+
+def summary_rows(cfg: Config) -> Rows:
+    """The settings as report rows, for init, update-config and status."""
+    b, r, m = cfg.backup, cfg.retention, cfg.maintenance
+    rows = [("Sources", ", ".join(b.sources))]
+    if b.exclude:
+        rows.append(("Exclude", ", ".join(b.exclude)))
+    rows += [
+        (
+            "Keep",
+            f"{r.keep_daily} daily, {r.keep_weekly} weekly, {r.keep_monthly} monthly, "
+            f"{r.keep_yearly} yearly",
+        ),
+        ("Prune", prune_rule(m)),
+        ("Check", f"{m.check_subset} of the data, after each prune"),
+    ]
+    if cfg.freshness_check is not None:
+        f = cfg.freshness_check
+        rows.append(("Freshness", f"{f.glob}, at most {f.max_age_h:g} h old"))
+    rows += [
+        ("Timezone", cfg.report.timezone or "system"),
+        ("Mail on", cfg.report.mail_on),
+        ("Restore test", ", ".join(cfg.restore.test_include) or "the whole snapshot"),
+    ]
+    return rows
+
+
 # --- writing -----------------------------------------------------------------------------------
 
 
@@ -426,6 +464,17 @@ def _to_int(answer: str) -> int | str:
     return answer if number is None else number
 
 
+def _to_float(answer: str) -> float | int | str:
+    """A number as an int or a float; anything else stays text, so parse() names the problem."""
+    number = _to_int(answer)
+    if isinstance(number, int):
+        return number
+    try:
+        return float(answer)
+    except ValueError:
+        return answer
+
+
 def _dash(answer: str) -> str:
     return "" if answer == "-" else answer
 
@@ -464,7 +513,23 @@ class _Answers:
             if self._accept(section, key, convert(answer)):
                 return
 
-    def ask_list(self, section: str, key: str, question: str, *, required: bool) -> None:
+    def ask_list(
+        self,
+        section: str,
+        key: str,
+        question: str,
+        *,
+        required: bool,
+        current: list[str] | None = None,
+        what: str = "",
+    ) -> None:
+        """Ask for the items one by one; with `current` items, first offer to keep them all."""
+        if current:
+            keep = f"Keep {what}: {', '.join(current)}?"
+            if self.prompter.confirm(keep, default=True) and self._accept(
+                section, key, list(current)
+            ):
+                return
         items: list[str] = []
         while True:
             label = question if not items else f"{question} (empty to finish)"
@@ -472,6 +537,7 @@ class _Answers:
             value = value.strip()
             if not value:
                 if items or not required:
+                    self._accept(section, key, items)
                     return
             elif self._accept(section, key, [*items, value]):
                 items.append(value)
@@ -480,19 +546,36 @@ class _Answers:
         self.data.setdefault(section, {})[key] = self.prompter.confirm(question, default=default)
 
 
-def build_interactive(prompter: Prompter) -> Config:
-    """Ask for each setting, showing its default. Only on a TTY."""
+def build_interactive(prompter: Prompter, current: Config | None = None) -> Config:
+    """Ask for each setting, Enter keeping `current`'s value (the defaults for a new profile).
+    Only on a TTY."""
     a = _Answers(prompter)
-    d_ret, d_m, d_rp = Retention(), Maintenance(), Report()
+    cur = current or Config(Backup(sources=[]))
+    b, ret, m, rp, rs = cur.backup, cur.retention, cur.maintenance, cur.report, cur.restore
 
-    a.ask_list("backup", "sources", "Path to back up (absolute)", required=True)
-    a.ask_list("backup", "exclude", "Exclude pattern (empty for none)", required=False)
-    a.confirm("backup", "exclude_caches", "Skip dirs with a CACHEDIR.TAG?", default=True)
+    a.ask_list(
+        "backup",
+        "sources",
+        "Path to back up (absolute)",
+        required=True,
+        current=b.sources,
+        what="the paths to back up",
+    )
+    a.ask_list(
+        "backup",
+        "exclude",
+        "Exclude pattern (empty for none)",
+        required=False,
+        current=b.exclude,
+        what="the exclude patterns",
+    )
+    a.data["backup"]["extra_args"] = list(b.extra_args)  # an escape hatch: only in the file
+    a.confirm("backup", "exclude_caches", "Skip dirs with a CACHEDIR.TAG?", b.exclude_caches)
     a.confirm(
         "backup",
         "one_file_system",
         "Stay on one filesystem (skip other mounts under a source)?",
-        default=False,
+        b.one_file_system,
     )
     # Stand-ins above 0, so "all of them are 0" is judged only once the last one is answered.
     a.data["retention"] = dict.fromkeys(RETENTION_KEYS, 1)
@@ -501,63 +584,68 @@ def build_interactive(prompter: Prompter) -> Config:
             "retention",
             k,
             f"Snapshots to keep: {k.removeprefix('keep_')}",
-            str(getattr(d_ret, k)),
+            str(getattr(ret, k)),
             _to_int,
         )
     a.ask(
         "maintenance",
         "prune_interval_days",
         "Prune at most every N days",
-        str(d_m.prune_interval_days),
+        str(m.prune_interval_days),
         _to_int,
     )
     a.ask(
         "maintenance",
         "prune_weekday",
         "Prune only on this weekday (mon…sun, or - for any day)",
-        d_m.prune_weekday or "-",
+        m.prune_weekday or "-",
         _dash,
     )
     a.ask(
         "maintenance",
         "check_subset",
         "Share of the data to read back after each prune",
-        d_m.check_subset,
+        m.check_subset,
     )
     a.ask(
         "report",
         "timezone",
         "Timezone for reports, e.g. Asia/Kolkata (- for the system timezone)",
-        d_rp.timezone or "-",
+        rp.timezone or "-",
         _dash,
     )
-    a.ask("report", "log_keep_days", "Keep log files for N days", str(d_rp.log_keep_days), _to_int)
-    a.ask("report", "mail_on", "Send mail on (always/warning/failure)", d_rp.mail_on)
+    a.ask("report", "log_keep_days", "Keep log files for N days", str(rp.log_keep_days), _to_int)
+    a.ask("report", "mail_on", "Send mail on (always/warning/failure)", rp.mail_on)
     a.ask_list(
         "restore",
         "test_include",
         "Path for `restore --test`, relative to a source (empty for the whole snapshot)",
         required=False,
+        current=rs.test_include,
+        what="the restore test paths",
     )
     a.ask(
         "restore",
         "max_age_h",
         "Warn in a restore test when the latest snapshot is older than N h (0 = never)",
-        _num(Restore.max_age_h),
-        _to_int,
+        _num(rs.max_age_h),
+        _to_float,
     )
-    if prompter.confirm("Warn when a file (such as a database dump) gets too old?", default=False):
+    fresh = cur.freshness_check
+    if prompter.confirm(
+        "Warn when a file (such as a database dump) gets too old?", default=fresh is not None
+    ):
         a.ask(
             "freshness_check",
             "glob",
             "File pattern (absolute, e.g. /srv/app/backups/*.sql.gz)",
-            None,
+            fresh.glob if fresh else None,
         )
         a.ask(
             "freshness_check",
             "max_age_h",
             "Warn when the newest match is older than N hours",
-            "30",
-            _to_int,
+            _num(fresh.max_age_h) if fresh else "30",
+            _to_float,
         )
     return parse(a.data)
