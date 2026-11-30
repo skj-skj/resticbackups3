@@ -63,6 +63,7 @@ BY_NAME = {k.name: k for k in KEYS}
 REQUIRED = [k.name for k in KEYS if k.required and not k.smtp]
 SMTP_REQUIRED = [k.name for k in KEYS if k.required and k.smtp]
 SECRET_NAMES = frozenset(k.name for k in KEYS if k.secret)
+DEFAULT_REGION = "auto"  # what R2 expects
 
 # The keys of the pre-rbs3 script's env file, mapped onto SMTP_* (Gmail only).
 _LEGACY_GMAIL = {"GMAIL_USER": "SMTP_USER", "GMAIL_APP_PASSWORD": "SMTP_PASSWORD"}
@@ -129,7 +130,7 @@ def _missing(values: Mapping[str, str]) -> list[str]:
 
 
 def apply_defaults(values: dict[str, str]) -> None:
-    values.setdefault("AWS_DEFAULT_REGION", "auto")
+    values.setdefault("AWS_DEFAULT_REGION", DEFAULT_REGION)
     if values.get("SMTP_SERVER"):
         if not values.get("SMTP_PORT"):
             values["SMTP_PORT"] = "465" if values.get("SMTP_SECURITY") == "ssl" else "587"
@@ -157,7 +158,7 @@ def _complete(
     if full_interactive and prompter.interactive:
         for key in REQUIRED:
             values[key] = _ask(key, prompter)
-        values["AWS_DEFAULT_REGION"] = _ask("AWS_DEFAULT_REGION", prompter, default="auto")
+        values["AWS_DEFAULT_REGION"] = _ask("AWS_DEFAULT_REGION", prompter, default=DEFAULT_REGION)
         if prompter.confirm("Configure email reports?", default=True):
             values["SMTP_SERVER"] = _ask("SMTP_SERVER", prompter)
             port = _ask("SMTP_PORT", prompter, default="587")

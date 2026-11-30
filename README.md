@@ -9,7 +9,7 @@ rbs3 backup <profile> --mail
 rbs3 cronjob <profile> "0 4 * * *" --mail --silent
 ```
 
-**Status: early development.** `rbs3 init` saves a profile; backups come next.
+**Status: early development.** `rbs3 init` checks and saves a profile; backups come next.
 
 ## Create a profile
 
@@ -31,6 +31,17 @@ secrets given as flags end up in shell history.
 | `SMTP_PORT`, `SMTP_SECURITY` (`starttls`/`ssl`) | defaults 587 / starttls |
 | `SMTP_USER`, `SMTP_PASSWORD`, `MAIL_TO` | when `SMTP_SERVER` is set |
 | `MAIL_FROM` | no, default `SMTP_USER` |
+
+Before saving, `init` checks everything it can and prints ✔ or ✖ with a reason for each:
+
+- restic is installed and 0.16 or newer (if not, it prints the install command for your distro);
+- the S3 keys can list, write and delete in the bucket (an R2 token with an IP allow-list is
+  named as such, with this machine's public IP);
+- the repository exists and the password opens it, or, if there is none yet, it offers to create
+  one (`--yes` creates it without asking);
+- the SMTP login works, if email is configured, and it can send a test email.
+
+If a check fails, nothing is saved unless you answer "save anyway" at the prompt.
 
 Without `--config`, the settings are asked for one by one. The profile is saved as
 `/etc/resticbackups3/<profile>/.env` (root only, 0600) and `config.toml` (0644). After that you
@@ -57,6 +68,10 @@ pip install -e ".[dev]" ruff mypy
 git config core.hooksPath .githooks   # blocks commits containing strings from notes/deny-list.txt
 ruff check . && ruff format --check . && mypy && pytest -n auto
 ```
+
+`tests/test_integration.py` runs the checks against a real restic and S3 endpoint when
+`RBS3_IT_ENDPOINT`, `RBS3_IT_BUCKET`, `RBS3_IT_KEY` and `RBS3_IT_SECRET` are set. CI starts
+[Versity Gateway](https://github.com/versity/versitygw) for it.
 
 Pull request titles follow [Conventional Commits](https://www.conventionalcommits.org/); a merged
 `feat:` or `fix:` publishes a release.

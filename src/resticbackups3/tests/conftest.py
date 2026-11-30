@@ -1,7 +1,11 @@
 from __future__ import annotations
 
+import json
+import os
+import sys
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -71,3 +75,59 @@ class FakePrompter:
 
     def done(self) -> None:
         assert not self.answers, f"questions never asked: {self.answers}"
+
+
+_FAKE_RESTIC = """\
+import json, os, sys
+here = os.path.dirname(os.path.abspath(__file__))
+with open(os.path.join(here, "calls.jsonl"), "a") as log:
+    env = {k: v for k, v in os.environ.items() if k.startswith(("RESTIC_", "AWS_"))}
+    log.write(json.dumps({"args": sys.argv[1:], "env": env}) + "\\n")
+with open(os.path.join(here, "answers.json")) as f:
+    answer = json.load(f).get(sys.argv[1], {"rc": 0})
+sys.stdout.write(answer.get("stdout", ""))
+sys.stderr.write(answer.get("stderr", ""))
+sys.exit(answer.get("rc", 0))
+"""
+
+
+class FakeRestic:
+    """A `restic` on PATH that answers each subcommand as told and logs how it was called."""
+
+    def __init__(self, bin_dir: Path) -> None:
+        self.dir = bin_dir
+        self.answers: dict[str, dict[str, object]] = {
+            "version": {"stdout": "restic 0.17.3 compiled with go1.23.3 on linux/amd64\n"}
+        }
+        script = bin_dir / "restic"
+        script.write_text(f"#!{sys.executable}\n{_FAKE_RESTIC}")
+        script.chmod(0o755)
+        self._save()
+
+    def _save(self) -> None:
+        (self.dir / "answers.json").write_text(json.dumps(self.answers))
+
+    def answer(self, command: str, rc: int = 0, stdout: str = "", stderr: str = "") -> None:
+        self.answers[command] = {"rc": rc, "stdout": stdout, "stderr": stderr}
+        self._save()
+
+    @property
+    def calls(self) -> list[dict[str, Any]]:
+        log = self.dir / "calls.jsonl"
+        if not log.exists():
+            return []
+        return [json.loads(line) for line in log.read_text().splitlines()]
+
+
+@pytest.fixture
+def fake_restic(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> FakeRestic:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    return FakeRestic(bin_dir)
+
+
+@pytest.fixture
+def no_restic(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """restic is not installed: rbs3 runs a path where there is no file."""
+    monkeypatch.setattr("resticbackups3.restic.BINARY", str(tmp_path / "no-such-restic"))

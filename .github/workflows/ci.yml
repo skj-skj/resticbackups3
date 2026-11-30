@@ -45,6 +45,51 @@ jobs:
       - name: Unit tests
         run: python -m pytest -n auto
 
+  integration:
+    # The init checks against a real restic and a real S3 endpoint (Versity Gateway).
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        restic: ["apt", "latest"]  # 0.16 from Ubuntu: no exit codes 10/12 yet, so stderr is matched
+    env:
+      RBS3_IT_ENDPOINT: http://127.0.0.1:9000
+      RBS3_IT_BUCKET: rbs3-it
+      RBS3_IT_KEY: rbs3-it-key
+      RBS3_IT_SECRET: rbs3-it-secret
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: python -m pip install -e ".[dev]"
+      - name: Install restic (apt)
+        if: matrix.restic == 'apt'
+        run: sudo apt-get update && sudo apt-get install -y restic
+      - name: Install restic (latest release)
+        if: matrix.restic == 'latest'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download -R restic/restic --pattern 'restic_*_linux_amd64.bz2' -O restic.bz2
+          bunzip2 restic.bz2 && sudo install -m 0755 restic /usr/local/bin/restic
+      - run: restic version
+      - name: Start an S3 server (Versity Gateway)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download -R versity/versitygw --pattern 'versitygw_v*_Linux_x86_64.tar.gz' -O vgw.tgz
+          mkdir -p "$RUNNER_TEMP/vgw" "$RUNNER_TEMP/s3"
+          tar xzf vgw.tgz --strip-components=1 -C "$RUNNER_TEMP/vgw"
+          ROOT_ACCESS_KEY="$RBS3_IT_KEY" ROOT_SECRET_KEY="$RBS3_IT_SECRET" \
+            "$RUNNER_TEMP/vgw/versitygw" --port 127.0.0.1:9000 posix "$RUNNER_TEMP/s3" &
+          for _ in $(seq 30); do curl -s -o /dev/null "$RBS3_IT_ENDPOINT" && break; sleep 1; done
+          # Through the API, not mkdir: the gateway records the bucket's owner when it creates it.
+          curl -fsS --user "$RBS3_IT_KEY:$RBS3_IT_SECRET" --aws-sigv4 "aws:amz:us-east-1:s3" \
+            -X PUT "$RBS3_IT_ENDPOINT/$RBS3_IT_BUCKET"
+      - name: Integration tests
+        run: python -m pytest -v src/resticbackups3/tests/test_integration.py
+
   build:
     runs-on: ubuntu-latest
     steps:
