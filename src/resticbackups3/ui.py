@@ -6,6 +6,7 @@ Commands take a `Prompter`, so tests can answer the questions without a terminal
 from __future__ import annotations
 
 import sys
+import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from typing import Protocol
@@ -16,6 +17,8 @@ from rich.markup import escape
 from rich.panel import Panel
 from rich.prompt import Confirm, Prompt
 from rich.text import Text
+
+from resticbackups3.report import human_duration
 
 out = Console(soft_wrap=True)  # long paths stay whole, so they can be copied
 err = Console(stderr=True, soft_wrap=True)
@@ -68,8 +71,22 @@ def error(msg: str) -> None:
     err.print(f"[red]error:[/red] {escape(msg)}", highlight=False)
 
 
+class _LiveText:
+    """The live line's text, and with `elapsed` the time since it began, counted at each
+    refresh: it keeps moving while restic reports nothing."""
+
+    def __init__(self, elapsed: bool) -> None:
+        self.text = ""
+        self._start = time.monotonic() if elapsed else None
+
+    def __rich__(self) -> Text:
+        if self._start is None:
+            return Text(self.text)
+        return Text(f"{self.text} · {human_duration(time.monotonic() - self._start)}")
+
+
 @contextmanager
-def live_line() -> Iterator[Callable[[str], None]]:
+def live_line(*, elapsed: bool = False) -> Iterator[Callable[[str], None]]:
     """A one-line status that rewrites itself in place, and is gone when the block ends.
 
     Shown only on a terminal; under --silent, cron or a pipe the update function does nothing.
@@ -77,8 +94,13 @@ def live_line() -> Iterator[Callable[[str], None]]:
     if _quiet or not out.is_terminal:
         yield lambda _text: None
         return
-    with Live(console=out, transient=True, refresh_per_second=4) as live:
-        yield lambda text: live.update(Text(text))
+    line = _LiveText(elapsed)
+    with Live(line, console=out, transient=True, refresh_per_second=4):
+
+        def show(text: str) -> None:
+            line.text = text
+
+        yield show
 
 
 class Prompter(Protocol):

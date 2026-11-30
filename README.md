@@ -9,8 +9,8 @@ rbs3 backup <profile> --mail
 rbs3 cronjob <profile> "0 4 * * *" --mail --silent
 ```
 
-**Status: early development.** `rbs3 init` and `rbs3 backup` (with retention, prune, check and
-email reports) work; restore and cron come next.
+**Status: early development.** `rbs3 init`, `rbs3 backup` (with retention, prune, check and
+email reports) and `rbs3 restore` (with `--test`) and `rbs3 snapshots` work; cron comes next.
 
 ## Create a profile
 
@@ -109,6 +109,65 @@ After each backup rbs3 maintains the repository:
   and stderr; the exit code stays the backup's.
 - A `--dry-run` report says `(dry run)` after `backup` in the subject and the banner.
 
+## Restore
+
+```
+rbs3 snapshots <profile>
+rbs3 restore <profile> [--snapshot ID|latest] [--target DIR] [--yes] [--mail] [--silent]
+rbs3 restore <profile> --test [--mail] [--silent]
+```
+
+`rbs3 snapshots` lists the profile's snapshots, newest first, with the IDs `--snapshot` takes
+(the first few characters are enough). It only reads, so it runs beside a backup.
+
+A restore never overwrites anything. It picks the profile's snapshots by their
+`profile:<profile>` tag, not by hostname, so it works on a new machine too. Without
+`--snapshot`, on a terminal it shows the 10 newest, numbered from 1 (the latest), and asks:
+
+```
+  #  ID        Date              Host
+  1  e40a6c18  2026-11-30 04:00  myvps
+  2  9f3e2b71  2026-11-29 04:00  myvps
+Restore latest (e40a6c18, 2026-11-30 04:00, myvps)? y, n, or a # or ID from the list (y):
+```
+
+Enter (or `y`) takes the latest, `2` the one numbered 2, `9f3e` the one whose ID starts so
+(older ones too). Then, for each source in the snapshot:
+
+| What is at the source's path | rbs3 asks | and restores into |
+|---|---|---|
+| nothing (parent dirs may be missing too) | create it (and parent dirs) and restore here? | the path |
+| an empty dir | restore here? | the path |
+| anything else | restore will create `<path>-uiop` and restore there; continue? | `<path>-uiop` (4 random letters; `dump.sql` → `dump-uiop.sql`) |
+
+- A "no" skips that source; the others still run. `--target DIR` restores everything under
+  `DIR/<original path>` instead, with the same rules.
+- Before writing, rbs3 checks that each destination's filesystem has the restore size plus 2%
+  free, then shows every source → destination with its size and asks `Start restore?`.
+- Each source is restored on its own (`restic restore <snapshot>:<path> --verify`), so
+  `/srv/foo` comes back at `/srv/foo`. The restored dir gets the snapshot's mode, owner and
+  time. A source that is a file is restored next to its destination and renamed into place.
+- Progress shows as a live line; restic 0.16 reports none, so only the time taken shows.
+- When a suffixed copy was made, compare it with the original and `mv`/`rm` it yourself: rbs3
+  never deletes data.
+- `--yes` accepts every default answer, for scripted restores. Without it, a restore with no
+  terminal (or with `--silent`) refuses to start.
+
+`--test` restores `restore.test_include` (paths relative to each source dir; empty means the
+whole snapshot), plus the files `[freshness_check] glob` matches, of the latest snapshot into a
+scratch dir under `/var/lib/resticbackups3/<profile>/`, with `--verify`, then:
+
+- warns when the latest snapshot is older than `restore.max_age_h` hours (default 30, `0` = no
+  check), so a backup job that stopped running shows up;
+- fails when a `test_include` path matched nothing, or, with `[freshness_check]`, when the newest
+  matching file was not restored, is empty, or (a `.gz`) does not unpack;
+- deletes the scratch dir and reports `PASSED` or `FAILED`; the result goes into `state.json`
+  as `last_restore_test`.
+
+Restores lock the profile like backups do, write their log to
+`/var/log/resticbackups3/<profile>/restore/` (`restore-test/` for tests), and mail with
+`--mail`. Exit codes are those of `backup`; a "no" at a prompt exits `130`.
+
 ## Install
 
 Needs Linux, Python 3.12 or newer, and restic 0.16 or newer.
@@ -130,7 +189,7 @@ git config core.hooksPath .githooks   # blocks commits containing strings from n
 ruff check . && ruff format --check . && mypy && pytest -n auto
 ```
 
-`tests/test_integration.py` runs the checks against a real restic and S3 endpoint when
+`tests/test_integration.py` runs init, backup and restore against a real restic and S3 endpoint when
 `RBS3_IT_ENDPOINT`, `RBS3_IT_BUCKET`, `RBS3_IT_KEY` and `RBS3_IT_SECRET` are set. CI starts
 [Versity Gateway](https://github.com/versity/versitygw) for it.
 

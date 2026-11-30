@@ -14,6 +14,7 @@ import threading
 from collections import deque
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any, TextIO
 
 from resticbackups3.errors import Rbs3Error
@@ -226,6 +227,19 @@ def failure_reason(r: Result) -> str:
     return tail
 
 
+_FRACTION_RE = re.compile(r"(\.\d{6})\d+")  # restic gives nanoseconds; Python takes micro
+
+
+def parse_time(text: str) -> datetime:
+    """restic's RFC 3339 time (`2026-11-29T04:00:02.761567859+05:30`, or `…Z`) as a datetime."""
+    return datetime.fromisoformat(_FRACTION_RE.sub(r"\1", text.replace("Z", "+00:00")))
+
+
+def escape_pattern(path: str) -> str:
+    """`path` as a restic pattern that matches only itself: `/srv/a[1]` -> `/srv/a\\[1\\]`."""
+    return re.sub(r"([*?\[\]\\])", r"\\\1", path)
+
+
 def json_or_none(r: Result) -> Any:
     """The JSON document a `--json` command printed, or None if it printed something else."""
     try:
@@ -289,6 +303,21 @@ def classify_open(r: Result) -> RepoState:
     if r.returncode == EXIT_NO_REPO or _has(r.stderr, _NO_REPO_MARKERS):
         return RepoState.MISSING
     return RepoState.ERROR
+
+
+_OPEN_FAILURES = {
+    RepoState.MISSING: "no restic repository at {repo}; check RESTIC_REPOSITORY",
+    RepoState.WRONG_PASSWORD: "the repository at {repo} does not accept RESTIC_PASSWORD",
+}
+
+
+def open_problem(r: Result, repo: str) -> str | None:
+    """Why restic could not open the repository at `repo`, going by `r`; None when it did."""
+    state = classify_open(r)
+    if state is RepoState.OK:
+        return None
+    why = _OPEN_FAILURES.get(state, "cannot open the repository at {repo}: {tail}")
+    return why.format(repo=repo, tail=r.tail(2))
 
 
 def open_repo(values: Mapping[str, str]) -> tuple[RepoState, Result]:

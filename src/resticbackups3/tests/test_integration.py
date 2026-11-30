@@ -1,4 +1,4 @@
-"""The init checks against a real restic and a real S3 endpoint.
+"""init, backup and restore against a real restic and a real S3 endpoint.
 
 Skipped unless RBS3_IT_ENDPOINT is set. CI runs them against Versity Gateway (versitygw); point
 them at an R2 test bucket to check R2 by hand (never at a bucket that holds real backups):
@@ -11,10 +11,12 @@ Each test works under its own random prefix.
 
 from __future__ import annotations
 
+import gzip
 import json
 import os
 import secrets
 import shutil
+import stat
 import sys
 from email.message import EmailMessage
 from pathlib import Path
@@ -176,3 +178,82 @@ def test_backup_mails_the_report(
     assert "Snapshot " in text and "Uploaded" in text and "Snapshots (profile:it)  1" in text
     assert "Forget" in html and "kept 1, removed 0" in html
     assert values["RESTIC_PASSWORD"] not in text + html
+
+
+def _tree(root: Path) -> dict[str, bytes]:
+    return {
+        str(p.relative_to(root)): p.read_bytes() for p in sorted(root.rglob("*")) if p.is_file()
+    }
+
+
+def test_restore_end_to_end(values: dict[str, str], tmp_path: Path) -> None:
+    """A restore on a "fresh machine" (the sources and their parent are gone), then again over
+    the restored copy, which must not be touched; then the restore test."""
+    data = tmp_path / "srv"
+    lib = data / "lib"
+    (lib / "backups").mkdir(parents=True)
+    (lib / "a.txt").write_text("one")
+    (lib / "backups" / "db.sql.gz").write_bytes(gzip.compress(b"SELECT 1;"))
+    lib.chmod(0o750)
+    note = data / "note.txt"
+    note.write_text("two")
+    extra = (
+        '[restore]\ntest_include = ["backups"]\n'
+        f'[freshness_check]\nglob = "{lib}/backups/*.sql.gz"\n'
+    )
+    _init_profile(values, tmp_path, [lib, note], extra)
+    assert cli.main(["backup", "it", "--silent"]) in CLEAN_BACKUP
+    want = _tree(data)
+    shutil.move(data, tmp_path / "srv.orig")
+
+    assert cli.main(["restore", "it", "--yes", "--silent"]) == 0
+    assert _tree(data) == want
+    assert stat.S_IMODE(lib.stat().st_mode) == 0o750
+
+    assert cli.main(["restore", "it", "--yes", "--silent"]) == 0
+    assert _tree(lib) == _tree(tmp_path / "srv.orig" / "lib")  # the first restore, untouched
+    (lib_copy,) = data.glob("lib-????")
+    (note_copy,) = data.glob("note-????.txt")
+    assert _tree(lib_copy) == _tree(lib) and note_copy.read_text() == "two"
+
+    assert cli.main(["restore", "it", "--test", "--silent"]) == 0
+    st = state.load(paths.profile_paths("it").state_file)
+    record = st.last(state.RESTORE_TEST)
+    assert record is not None and record.status == "OK"
+    assert not list(paths.profile_paths("it").state.glob("restore-test-*"))
+
+
+def _last_log(kind: str) -> str:
+    return sorted((paths.profile_paths("it").log / kind).iterdir())[-1].read_text()
+
+
+def test_restore_sizes_count_files_at_every_depth(values: dict[str, str], tmp_path: Path) -> None:
+    """`restic ls` lists only a dir's own entries unless --recursive: the plan's total and the
+    space check must count the deep file too."""
+    lib = tmp_path / "srv" / "lib"
+    (lib / "sub" / "deep").mkdir(parents=True)
+    (lib / "top.txt").write_bytes(b"x" * 10)
+    (lib / "sub" / "deep" / "big.bin").write_bytes(b"y" * 5000)
+    _init_profile(values, tmp_path, [lib])
+    assert cli.main(["backup", "it", "--silent"]) in CLEAN_BACKUP
+    target = tmp_path / "t"
+    assert cli.main(["restore", "it", "--yes", "--silent", "--target", str(target)]) == 0
+    assert "Total: 4.9 KiB" in _last_log("restore")
+
+
+def test_restore_test_finds_a_dump_that_is_a_source_of_its_own(
+    values: dict[str, str], tmp_path: Path
+) -> None:
+    """The M6 hand check's layout: test_include names a dir inside one source, and the dump the
+    freshness check looks at is another source."""
+    root = tmp_path / "srv" / "m6test"
+    lib = root / "lib"
+    (lib / "sub").mkdir(parents=True)
+    (lib / "sub" / "f").write_text("f")
+    dump = root / "dump.sql.gz"
+    dump.write_bytes(gzip.compress(b"SELECT 1;"))
+    extra = f'[restore]\ntest_include = ["sub"]\n[freshness_check]\nglob = "{root}/*.sql.gz"\n'
+    _init_profile(values, tmp_path, [lib, dump], extra)
+    assert cli.main(["backup", "it", "--silent"]) in CLEAN_BACKUP
+    assert cli.main(["restore", "it", "--test", "--silent"]) == 0
+    assert "Freshness check passed on the restored copy" in _last_log("restore-test")

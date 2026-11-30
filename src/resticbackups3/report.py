@@ -9,9 +9,11 @@ from __future__ import annotations
 import enum
 import socket
 import zoneinfo
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, tzinfo
 from pathlib import Path
+from typing import Any
 
 
 class Status(enum.Enum):
@@ -73,6 +75,26 @@ def short_id(snapshot_id: str) -> str:
     return snapshot_id[:8]
 
 
+def progress_text(verb: str, msg: Mapping[str, Any], files_key: str, bytes_key: str) -> str:
+    """`<verb>… 42% · 12,034/28,410 files · 31.2 GiB/74.0 GiB · ETA 6m` from a restic `status`
+    message, whose `files_key` and `bytes_key` count what is done so far.
+
+    The totals are missing while restic is still scanning, and restic 0.16 sends no restore
+    status at all, so each part shows only when known.
+    """
+    head = f"{verb}…"
+    if "percent_done" in msg:
+        head += f" {float(msg['percent_done']) * 100:.0f}%"
+    parts = [head]
+    if "total_files" in msg:
+        parts.append(f"{count(msg.get(files_key, 0))}/{count(msg['total_files'])} files")
+    if "total_bytes" in msg:
+        parts.append(f"{human_bytes(msg.get(bytes_key, 0))}/{human_bytes(msg['total_bytes'])}")
+    if msg.get("seconds_remaining"):
+        parts.append(f"ETA {human_duration(msg['seconds_remaining'])}")
+    return " · ".join(parts)
+
+
 # --- the model -----------------------------------------------------------------------------------
 
 
@@ -82,7 +104,7 @@ Rows = list[tuple[str, str]]
 @dataclass
 class Report:
     profile: str
-    kind: str  # "backup", later "restore" and "restore-test"
+    kind: str  # "backup", "restore" or "restore-test": also the log directory
     started: datetime
     finished: datetime | None = None
     status: Status = Status.OK
@@ -107,6 +129,11 @@ class Report:
     def fail(self, msg: str) -> None:
         self.errors.append(msg)
         self._worsen(Status.FAILED)
+
+    @property
+    def tz(self) -> tzinfo:
+        """The timezone the run's times are shown in: the one it started in."""
+        return self.started.tzinfo or zone("")
 
     @property
     def duration(self) -> float:

@@ -246,6 +246,7 @@ def test_init_fully_interactive(rbs3_root: Path) -> None:
             ("log files", ""),
             ("mail on", ""),
             ("restore --test", ""),
+            ("latest snapshot", ""),
             ("too old", False),
             ("save this profile", True),
         ]

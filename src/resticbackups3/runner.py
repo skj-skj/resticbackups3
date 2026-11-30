@@ -8,12 +8,37 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from resticbackups3 import restic, runlog, ui
 from resticbackups3.errors import Rbs3Error
 from resticbackups3.report import Report
+
+Progress = Callable[[Mapping[str, Any]], str]  # a restic `status` message -> the live line
+
+
+@dataclass
+class Collected:
+    """The `on_message` of a `--json` restic run: shows progress, keeps the summary and errors."""
+
+    show: Callable[[str], None]
+    progress: Progress
+    summary: dict[str, Any] | None = None
+    errors: list[dict[str, Any]] = field(default_factory=list)
+
+    def __call__(self, msg: dict[str, Any]) -> None:
+        kind = msg.get("message_type")
+        if kind == "status":
+            self.show(self.progress(msg))
+        elif kind == "summary":
+            self.summary = msg
+        elif kind == "error":
+            self.errors.append(msg)
+
+    @property
+    def error_lines(self) -> list[str]:
+        return restic.error_lines(self.errors)
 
 
 @dataclass
@@ -65,6 +90,19 @@ class Run:
         self, args: Sequence[str], on_message: Callable[[dict[str, Any]], None]
     ) -> restic.Result:
         return self._logged(args, lambda: restic.stream(args, self.values, on_message))
+
+    def call_with_progress(
+        self, args: Sequence[str], progress: Progress, *, elapsed: bool = False
+    ) -> tuple[restic.Result, Collected]:
+        """`restic <args>` (a --json command) with a live progress line, and with the time it
+        has taken so far when `elapsed`. restic's error messages go into the log."""
+        with ui.live_line(elapsed=elapsed) as show:
+            got = Collected(show, progress)
+            show(progress({}))  # restic may send no status at all (0.16 restore)
+            r = self.call_stream(args, got)
+        for line in got.error_lines:
+            self.log.line(f"restic: {line}")
+        return r, got
 
     def call_json[T](self, args: Sequence[str], what: str, kind: type[T]) -> T | None:
         """`restic <args>` (a --json command)'s document, if it is a `kind`; otherwise None and

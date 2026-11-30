@@ -89,6 +89,13 @@ with open(os.path.join(here, "calls.jsonl"), "a") as log:
     log.write(json.dumps({"args": sys.argv[1:], "env": env}) + "\\n")
 with open(os.path.join(here, "answers.json")) as f:
     answer = json.load(f).get(sys.argv[1], {"rc": 0})
+if "--target" in sys.argv:  # a restore: make the files it was told to, under the target
+    target = sys.argv[sys.argv.index("--target") + 1]
+    for rel, text in answer.get("create", {}).items():
+        path = os.path.join(target, rel.lstrip("/"))
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            f.write(text)
 sys.stdout.write(answer.get("stdout", ""))
 sys.stderr.write(answer.get("stderr", ""))
 sys.exit(answer.get("rc", 0))
@@ -111,8 +118,19 @@ class FakeRestic:
     def _save(self) -> None:
         (self.dir / "answers.json").write_text(json.dumps(self.answers))
 
-    def answer(self, command: str, rc: int = 0, stdout: str = "", stderr: str = "") -> None:
+    def answer(
+        self,
+        command: str,
+        rc: int = 0,
+        stdout: str = "",
+        stderr: str = "",
+        create: dict[str, str] | None = None,
+    ) -> None:
+        """How `restic <command>` answers. `create` maps paths (under `--target`) to the text
+        of the files a restore makes there."""
         self.answers[command] = {"rc": rc, "stdout": stdout, "stderr": stderr}
+        if create:
+            self.answers[command]["create"] = create
         self._save()
 
     @property

@@ -10,7 +10,19 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
-from resticbackups3 import __version__, backup, config, creds, lock, profile, ui, validate
+from resticbackups3 import (
+    __version__,
+    backup,
+    config,
+    creds,
+    job,
+    lock,
+    profile,
+    restore,
+    snapshots,
+    ui,
+    validate,
+)
 from resticbackups3.errors import Rbs3Error
 from resticbackups3.ui import Prompter, TerminalPrompter
 from resticbackups3.utils import bullet_list
@@ -18,11 +30,11 @@ from resticbackups3.utils import bullet_list
 EXIT_OK = 0
 EXIT_FAILED = 1
 EXIT_USAGE = 2
-EXIT_LOCKED = backup.EXIT_LOCKED
+EXIT_LOCKED = job.EXIT_LOCKED
 EXIT_CANCELLED = 130
 
 # Commands that read or write root's files, and so run as root.
-NEEDS_ROOT = frozenset({"init", "backup"})
+NEEDS_ROOT = frozenset({"init", "backup", "restore", "snapshots"})
 
 
 def _add_cred_source(p: argparse.ArgumentParser) -> None:
@@ -49,6 +61,17 @@ def _add_cred_source(p: argparse.ArgumentParser) -> None:
             if key.secret
             else None,
         )
+
+
+def _add_report_flags(p: argparse.ArgumentParser) -> None:
+    p.add_argument(
+        "--mail",
+        action="store_true",
+        help="email the report (as report.mail_on allows); needs the profile's SMTP settings",
+    )
+    p.add_argument(
+        "--silent", action="store_true", help="print nothing but errors (the log is still written)"
+    )
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -84,18 +107,68 @@ def build_parser() -> argparse.ArgumentParser:
         allow_abbrev=False,
     )
     bk.add_argument("profile")
-    bk.add_argument(
-        "--mail",
-        action="store_true",
-        help="email the report (as report.mail_on allows); needs the profile's SMTP settings",
-    )
-    bk.add_argument(
-        "--silent", action="store_true", help="print nothing but errors (the log is still written)"
-    )
+    _add_report_flags(bk)
     bk.add_argument(
         "--dry-run", action="store_true", help="show what would be uploaded; change nothing"
     )
+
+    rs = sub.add_parser(
+        "restore",
+        help="restore a snapshot, never overwriting anything",
+        description="Restore each source of a snapshot at its own path when that is missing or "
+        "an empty dir, otherwise beside it as <path>-xxxx. Asks before every step. With --test, "
+        "restore [restore] test_include of the latest snapshot into a scratch dir, check it and "
+        "delete it. Exit codes: 0 OK, 3 WARNING, 1 FAILED, 75 another run of this profile is "
+        "still going, 130 cancelled.",
+        allow_abbrev=False,
+    )
+    rs.add_argument("profile")
+    rs.add_argument("--snapshot", metavar="ID", help="a snapshot ID (or its start), or latest")
+    rs.add_argument(
+        "--target", type=Path, metavar="DIR", help="restore under DIR/<original path> instead"
+    )
+    rs.add_argument(
+        "--yes", action="store_true", help="accept every default answer (for scripted restores)"
+    )
+    rs.add_argument(
+        "--test", action="store_true", help="a restore test: restore, check and delete again"
+    )
+    _add_report_flags(rs)
+
+    sn = sub.add_parser(
+        "snapshots",
+        help="list a profile's snapshots, newest first",
+        description="List the profile's snapshots (tag profile:<profile>), newest first, with "
+        "the IDs that `rbs3 restore --snapshot` takes.",
+        allow_abbrev=False,
+    )
+    sn.add_argument("profile")
     return p
+
+
+def check_restore_args(args: argparse.Namespace, prompter: Prompter) -> str | None:
+    """Why these `restore` arguments cannot work, or None."""
+    if args.test:
+        if args.snapshot or args.target:
+            return (
+                "--test restores the latest snapshot into a scratch dir: no --snapshot or --target"
+            )
+        return None
+    if not args.yes and (args.silent or not prompter.interactive):
+        return (
+            "restore asks before every step, and "
+            + ("--silent hides the questions" if args.silent else "there is no terminal to ask on")
+            + "; give --yes to accept every default answer"
+        )
+    return None
+
+
+def cmd_restore(args: argparse.Namespace, prompter: Prompter) -> int:
+    if args.test:
+        return restore.restore_test(args.profile, mail=args.mail)
+    target = args.target.absolute() if args.target is not None else None
+    opts = restore.Options(snapshot=args.snapshot, target=target, yes=args.yes)
+    return restore.restore(args.profile, opts, prompter, mail=args.mail)
 
 
 # --- sudo ----------------------------------------------------------------------------------------
@@ -247,14 +320,21 @@ def main(argv: Sequence[str] | None = None, prompter: Prompter | None = None) ->
         return EXIT_OK
     if hasattr(args, "profile") and (why := profile.check_name(args.profile)):
         parser.error(why)
+    prompter = prompter or TerminalPrompter()
+    if args.command == "restore" and (why := check_restore_args(args, prompter)):
+        parser.error(why)
     ui.set_quiet(getattr(args, "silent", False))
     try:
         if args.command in NEEDS_ROOT:
             _elevate(argv, use_environment=getattr(args, "env_var", False))
         if args.command == "init":
-            return cmd_init(args, prompter or TerminalPrompter())
+            return cmd_init(args, prompter)
         if args.command == "backup":
             return backup.backup(args.profile, dry_run=args.dry_run, mail=args.mail)
+        if args.command == "restore":
+            return cmd_restore(args, prompter)
+        if args.command == "snapshots":
+            return snapshots.show(args.profile)
         raise AssertionError(args.command)
     except lock.Locked as e:
         ui.error(str(e))
