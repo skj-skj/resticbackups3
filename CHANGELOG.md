@@ -2,6 +2,20 @@
 
 <!-- version list -->
 
+## v0.2.0 (2026-11-30)
+
+### Continuous Integration
+
+- Skip CI on the release version commit ([#2](https://github.com/skj-skj/resticbackups3/pull/2),
+  [`7552040`](https://github.com/skj-skj/resticbackups3/commit/7552040a760ffd943ee5342622c2699661435f29))
+
+### Features
+
+- Rbs3 init checks restic, S3 access, the repository and SMTP before saving
+  ([#3](https://github.com/skj-skj/resticbackups3/pull/3),
+  [`55fdc26`](https://github.com/skj-skj/resticbackups3/commit/55fdc2691732cb0a22d0af2159ef054dacf07812))
+
+
 ## v0.1.0 (2026-11-30)
 
 - Initial Release
