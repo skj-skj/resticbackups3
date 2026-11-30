@@ -53,6 +53,20 @@ jobs:
           path: dist
           if-no-files-found: error
 
+      # semantic-release's notes template adds the project license as a line of its own, with
+      # no setting to leave it out; the license is in the repository already. Last, and allowed
+      # to fail: tidying the notes must never stop the build from reaching PyPI.
+      - name: Drop the license line from the release notes
+        if: steps.release.outputs.released == 'true'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+          TAG: ${{ steps.release.outputs.tag }}
+        run: |
+          gh release view "$TAG" --json body -q .body \
+            | sed '/^_This release is published under the .* License\._$/{N;d;}' > notes.md
+          gh release edit "$TAG" --notes-file notes.md
+
   testpypi:
     needs: release
     if: needs.release.outputs.released == 'true'

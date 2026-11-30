@@ -16,12 +16,13 @@ import os
 import secrets
 import shutil
 import sys
+from email.message import EmailMessage
 from pathlib import Path
 
 import pytest
 
-from resticbackups3 import cli, paths, profile, restic, s3probe, state, validate
-from resticbackups3.tests.conftest import FakePrompter
+from resticbackups3 import cli, mailer, paths, profile, restic, s3probe, state, validate
+from resticbackups3.tests.conftest import FakePrompter, mail_parts
 
 IT = {k: os.environ.get(f"RBS3_IT_{k}", "") for k in ("ENDPOINT", "BUCKET", "KEY", "SECRET")}
 REGION = os.environ.get("RBS3_IT_REGION", "us-east-1")
@@ -150,3 +151,28 @@ def test_backup_with_an_unreadable_file_is_a_warning(
     locked.chmod(0)
     _init_profile(values, tmp_path, [src])
     assert cli.main(["backup", "it", "--silent"]) == 3
+
+
+def test_backup_mails_the_report(
+    values: dict[str, str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The report mail built from a real restic's output (the SMTP side is faked)."""
+    sent: list[EmailMessage] = []
+    monkeypatch.setattr(mailer, "send", lambda _values, msg: sent.append(msg))
+    monkeypatch.setattr(validate, "check_smtp", lambda _values: validate.Outcome(True, "SMTP"))
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "a.txt").write_text("hello")
+    smtp = {
+        "SMTP_SERVER": "smtp.example.com",
+        "SMTP_USER": "me@example.com",
+        "SMTP_PASSWORD": "smtp-password",
+        "MAIL_TO": "you@example.com",
+    }
+    _init_profile(values | smtp, tmp_path, [src])
+    assert cli.main(["backup", "it", "--mail", "--silent"]) in CLEAN_BACKUP
+    (msg,) = sent
+    text, html = mail_parts(msg)
+    assert "Snapshot " in text and "Uploaded" in text and "Snapshots (profile:it)  1" in text
+    assert "Forget" in html and "kept 1, removed 0" in html
+    assert values["RESTIC_PASSWORD"] not in text + html

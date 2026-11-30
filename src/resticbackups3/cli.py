@@ -85,6 +85,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     bk.add_argument("profile")
     bk.add_argument(
+        "--mail",
+        action="store_true",
+        help="email the report (as report.mail_on allows); needs the profile's SMTP settings",
+    )
+    bk.add_argument(
         "--silent", action="store_true", help="print nothing but errors (the log is still written)"
     )
     bk.add_argument(
@@ -249,7 +254,7 @@ def main(argv: Sequence[str] | None = None, prompter: Prompter | None = None) ->
         if args.command == "init":
             return cmd_init(args, prompter or TerminalPrompter())
         if args.command == "backup":
-            return backup.backup(args.profile, dry_run=args.dry_run)
+            return backup.backup(args.profile, dry_run=args.dry_run, mail=args.mail)
         raise AssertionError(args.command)
     except lock.Locked as e:
         ui.error(str(e))

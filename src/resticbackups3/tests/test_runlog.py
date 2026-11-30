@@ -47,3 +47,14 @@ def test_remove_old(tmp_path: Path) -> None:
     os.utime(other, (0, 0))
     assert runlog.remove_old(tmp_path, 30, now=now) == [old]
     assert new.exists() and other.exists()
+
+
+def test_tail_keeps_the_last_lines_as_written(tmp_path: Path) -> None:
+    with runlog.open_log(tmp_path, ["hunter2"], UTC, NOW) as log:
+        for n in range(runlog.TAIL_LINES):
+            log.line(f"step {n}")
+        log.line("last hunter2\nmore")
+    tail = log.tail()
+    assert len(tail) == runlog.TAIL_LINES
+    assert tail[-2].endswith(" last ***") and tail[-1] == "         more"
+    assert tail == log.path.read_text().splitlines()[-runlog.TAIL_LINES :]

@@ -1,5 +1,5 @@
 """`rbs3 backup <profile>`: lock, pre-flight, freshness check, `restic backup`, maintenance
-(forget, prune, check), stats, state.json, report.
+(forget, prune, check), stats, state.json, report, and with --mail the report email.
 
 Every step goes through a `Run` (runner.py), which shows it on the console, writes it to the log
 file and records it in the Report, so the three never disagree.
@@ -11,7 +11,7 @@ import re
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import ExitStack
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, tzinfo
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +21,7 @@ from resticbackups3 import (
     freshness,
     lock,
     maintenance,
+    notify,
     paths,
     profile,
     restic,
@@ -258,23 +259,37 @@ def log_dir(p: paths.ProfilePaths) -> Path:
     return p.log / KIND
 
 
-def log_early_failure(p: paths.ProfilePaths, msg: str) -> None:
-    """A run that stops before the profile loads still leaves a log, if the profile has logs."""
-    if not p.log.is_dir():
-        return
+def early_zone(p: paths.ProfilePaths) -> tzinfo:
+    """The profile's timezone for a run that stopped early; the config may be what failed."""
     try:
-        tz = zone(config.load_file(p.config).report.timezone)
-    except (Rbs3Error, KeyError, ValueError):  # the config may be what failed: the system's zone
-        tz = zone("")
-    with runlog.open_log(log_dir(p), [], tz, datetime.now(tz)) as log:
-        log.line(f"FAILED before the backup started: {msg}")
+        return zone(config.load_file(p.config).report.timezone)
+    except (Rbs3Error, KeyError, ValueError):
+        return zone("")
 
 
-def load(p: paths.ProfilePaths) -> tuple[dict[str, str], Config]:
-    values = profile.load_env(p.name)
+def fail_early(p: paths.ProfilePaths, values: Mapping[str, str], msg: str, *, mail: bool) -> None:
+    """A run that stops before the profile loads still leaves a log, if the profile has logs,
+    and still mails, if --mail was given and the email settings could be read."""
+    tz = early_zone(p)
+    secrets = secrets_of(values)
+    report = Report(p.name, KIND, datetime.now(tz))
+    report.finished = report.started
+    report.fail(runlog.redact(msg, secrets))
+    note: notify.Note = notify.no_note
+    with ExitStack() as stack:
+        if p.log.is_dir():
+            log = stack.enter_context(runlog.open_log(log_dir(p), secrets, tz, report.started))
+            log.line(f"FAILED before the backup started: {msg}")
+            report.log_path, report.log_tail, note = log.path, log.tail(), log.line
+        if mail and notify.configured(values):
+            # No mail_on: the config may be what failed, and every setting mails a failure.
+            notify.deliver(report, values, note)
+
+
+def load_config(p: paths.ProfilePaths) -> Config:
     if not p.config.exists():
         raise Rbs3Error(f"profile {p.name!r} has no {p.config}; run `rbs3 init {p.name}` again")
-    return values, config.load_file(p.config)
+    return config.load_file(p.config)
 
 
 def load_state(run: Run, path: Path) -> State:
@@ -297,6 +312,7 @@ def save_state(run: Run, path: Path, st: State) -> None:
 def finish(run: Run) -> None:
     report = run.report
     report.finished = datetime.now(report.started.tzinfo)
+    report.log_tail = run.log.tail()  # before the summary: the mail shows that on its own
     text = render_text(report)
     run.log.line("summary:\n" + text)
     if report.status is Status.FAILED:
@@ -311,36 +327,54 @@ def close(run: Run, p: paths.ProfilePaths, st: State, *, dry_run: bool) -> None:
     finish(run)
 
 
-def backup(name: str, *, dry_run: bool = False) -> int:
+def backup(name: str, *, dry_run: bool = False, mail: bool = False) -> int:
     """Run one backup of profile `name`; returns the exit code (0 OK, 3 WARNING, 1 FAILED).
 
-    Raises lock.Locked (exit 75) or an Rbs3Error when the run cannot start; both are logged.
+    Raises lock.Locked (exit 75) or an Rbs3Error when the run cannot start; both are logged,
+    and with `mail` the second is mailed too. A refused lock is not: the run holding it mails.
     """
     p = profile.require(name)
+    values: dict[str, str] = {}
     with ExitStack() as held:
         try:
             held.enter_context(lock.hold(p.lock, name))
-            values, cfg = load(p)
+            values = profile.load_env(name)
+            if mail:
+                notify.require_smtp(values, name)
+            cfg = load_config(p)
         except Rbs3Error as e:
-            log_early_failure(p, str(e))
+            fail_early(p, values, str(e), mail=mail and not isinstance(e, lock.Locked))
             raise
-        return _run(p, values, cfg, dry_run=dry_run)
+        return _run(p, values, cfg, dry_run=dry_run, mail=mail)
 
 
-def _run(p: paths.ProfilePaths, values: dict[str, str], cfg: Config, *, dry_run: bool) -> int:
+def _run(
+    p: paths.ProfilePaths, values: dict[str, str], cfg: Config, *, dry_run: bool, mail: bool
+) -> int:
     tz = zone(cfg.report.timezone)
     started = datetime.now(tz)
     with runlog.open_log(log_dir(p), secrets_of(values), tz, started) as log:
-        run = Run(Report(p.name, KIND, started, log_path=log.path), log, values)
+        report = Report(p.name, KIND, started, log_path=log.path, dry_run=dry_run)
+        run = Run(report, log, values)
         st = State() if dry_run else load_state(run, p.state_file)  # a dry run never uses it
+
+        def report_it() -> None:
+            close(run, p, st, dry_run=dry_run)
+            if mail:
+                notify.deliver(report, values, log.line, cfg.report.mail_on)
+
         try:
             steps(run, cfg, st, dry_run=dry_run)
         except KeyboardInterrupt:
             run.fail("cancelled", console=False)  # the command line says so itself
             close(run, p, st, dry_run=dry_run)  # a prune that finished before Ctrl+C counts
-            raise
+            raise  # no mail: whoever pressed Ctrl+C is watching
         except Rbs3Error as e:
             run.fail(str(e))
-        close(run, p, st, dry_run=dry_run)
+        except Exception as e:  # a bug in rbs3: still logged and mailed, then the traceback
+            run.fail(f"rbs3 crashed: {type(e).__name__}: {e}")
+            report_it()
+            raise
+        report_it()
     runlog.remove_old(log_dir(p), cfg.report.log_keep_days)
-    return run.report.status.exit_code
+    return report.status.exit_code

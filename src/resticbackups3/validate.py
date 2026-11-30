@@ -7,8 +7,6 @@ problem it is there to find: it turns it into a message that says what to do.
 from __future__ import annotations
 
 import secrets
-import smtplib
-import ssl
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -204,41 +202,8 @@ def check_repo(values: Mapping[str, str], prompter: Prompter, *, yes: bool) -> O
 # --- SMTP ----------------------------------------------------------------------------------------
 
 
-def _tls_hint(values: Mapping[str, str]) -> str:
-    """A hint when the port and SMTP_SECURITY look swapped (465 is ssl, 587 is starttls)."""
-    port, security = values.get("SMTP_PORT"), values.get("SMTP_SECURITY")
-    if port == "465" and security != "ssl":
-        return "; port 465 usually needs SMTP_SECURITY=ssl"
-    if port == "587" and security == "ssl":
-        return "; port 587 usually needs SMTP_SECURITY=starttls"
-    return ""
-
-
-def explain_smtp(e: Exception, values: Mapping[str, str]) -> str:
-    where = f"{values['SMTP_SERVER']}:{values['SMTP_PORT']}"
-    if isinstance(e, smtplib.SMTPAuthenticationError):
-        return (
-            "login refused: check SMTP_USER and SMTP_PASSWORD (Gmail needs an app password, "
-            "given without the spaces Google shows)"
-        )
-    if isinstance(e, smtplib.SMTPNotSupportedError):
-        # smtplib raises it for a missing STARTTLS and for a missing AUTH alike.
-        if "AUTH" in str(e):
-            return (
-                f"{where} does not accept a login (no SMTP AUTH); check SMTP_SERVER and SMTP_PORT"
-            )
-        return f"{where} does not offer STARTTLS" + (_tls_hint(values) or "; try SMTP_SECURITY=ssl")
-    if isinstance(e, ssl.SSLError | smtplib.SMTPServerDisconnected):
-        return f"TLS with {where} failed ({e})" + _tls_hint(values)
-    if isinstance(e, smtplib.SMTPException):
-        return f"{where} refused: {e}"
-    return f"cannot reach {where} ({str(e) or type(e).__name__})" + _tls_hint(values)
-
-
 def _smtp_attempt(title: str, action: Callable[[], None], values: Mapping[str, str]) -> Outcome:
-    return _attempt(
-        title, action, (smtplib.SMTPException, OSError), lambda e: explain_smtp(e, values)
-    )
+    return _attempt(title, action, mailer.ERRORS, lambda e: mailer.explain(e, values))
 
 
 def check_smtp(values: Mapping[str, str]) -> Outcome:
@@ -252,11 +217,8 @@ def check_smtp(values: Mapping[str, str]) -> Outcome:
 
 def send_test_mail(values: Mapping[str, str], name: str) -> Outcome:
     def send() -> None:
-        mailer.send(
-            values,
-            f"rbs3 {name}: test email",
-            f"This is a test email from rbs3 for profile {name}. Reports will look different.\n",
-        )
+        text = f"This is a test email from rbs3 for profile {name}. Reports will look different.\n"
+        mailer.send(values, mailer.build(values, f"rbs3 {name}: test email", text))
 
     return _smtp_attempt(f"test email sent to {values['MAIL_TO']}", send, values)
 

@@ -9,8 +9,8 @@ rbs3 backup <profile> --mail
 rbs3 cronjob <profile> "0 4 * * *" --mail --silent
 ```
 
-**Status: early development.** `rbs3 init` and `rbs3 backup` (with retention, prune and check)
-work; email reports, restore and cron come next.
+**Status: early development.** `rbs3 init` and `rbs3 backup` (with retention, prune, check and
+email reports) work; restore and cron come next.
 
 ## Create a profile
 
@@ -52,7 +52,7 @@ backup can be restored.
 ## Back up
 
 ```
-rbs3 backup <profile> [--silent] [--dry-run]
+rbs3 backup <profile> [--mail] [--silent] [--dry-run]
 ```
 
 All sources go into one snapshot, tagged `rbs3` and `profile:<profile>`. Before it starts, rbs3
@@ -85,9 +85,29 @@ After each backup rbs3 maintains the repository:
   maintenance.
 - Each run writes `/var/log/resticbackups3/<profile>/backup/<time>.txt`, with secrets replaced
   by `***`. Logs older than `report.log_keep_days` are removed.
-- Only one run per profile at a time: a second one exits at once.
+- Only one run per profile at a time: a second one exits at once (and sends no mail: the run
+  that is still going will).
 - Exit codes: `0` OK, `3` warning (snapshot made, but some files could not be read), `1` failed,
   `75` another run of this profile is still going, `130` cancelled.
+
+## Email reports
+
+`--mail` sends the report to `MAIL_TO` with the profile's SMTP settings; a profile without
+`SMTP_SERVER` refuses `--mail` before backing up. `report.mail_on` picks which runs are mailed:
+`always` (the default), `warning` (warnings and failures) or `failure`.
+
+- The subject reads `[OK] rbs3 <profile> backup · 2026-11-29 · 4m 12s · <host>`, with `WARNING`
+  or `FAILED` in place of `OK`.
+- The mail has a plain-text part (the console summary) and an HTML part: a green, amber or red
+  status banner, then errors and warnings, this run, maintenance and the repository. On a
+  warning or failure it adds the log's last 40 lines and the log file's path. Inline styles and
+  tables only, so Gmail and Outlook show it as meant, on a phone too.
+- A run that fails before it starts (a damaged `config.toml`, say) is still mailed, when the
+  SMTP settings can be read.
+- Sending is tried 3 times, 5 and 30 seconds apart; a permanent refusal (a wrong login, an
+  unknown recipient: any 5xx answer) only once. A mail that cannot be sent is written to the log
+  and stderr; the exit code stays the backup's.
+- A `--dry-run` report says `(dry run)` after `backup` in the subject and the banner.
 
 ## Install
 
