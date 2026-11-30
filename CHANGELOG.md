@@ -2,6 +2,15 @@
 
 <!-- version list -->
 
+## v0.5.0 (2026-11-30)
+
+### Features
+
+- Rbs3 backup --mail sends the report as a text and HTML email
+  ([#6](https://github.com/skj-skj/resticbackups3/pull/6),
+  [`f935b3e`](https://github.com/skj-skj/resticbackups3/commit/f935b3e58b0273fb8983f553b926461346bdbe1c))
+
+
 ## v0.4.0 (2026-11-30)
 
 ### Features
