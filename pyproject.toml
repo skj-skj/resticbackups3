@@ -12,6 +12,7 @@ license-files = ["LICENSE"]
 requires-python = ">=3.12"
 dependencies = [
     "rich>=15",  # prompts, tables, progress, check lists; plain output without a TTY
+    "croniter>=7",  # cron schedule validation and the next-run preview
 ]
 classifiers = [
     "Programming Language :: Python :: 3",
@@ -57,6 +58,10 @@ python_version = "3.12"
 strict = true
 files = ["src/resticbackups3"]
 exclude = ["src/resticbackups3/tests/"]
+
+[[tool.mypy.overrides]]
+module = ["croniter", "croniter.*"]  # ships no type hints
+ignore_missing_imports = true
 
 [tool.semantic_release]
 commit_parser = "conventional"

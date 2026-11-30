@@ -262,3 +262,50 @@ def test_load_file_accepts_a_bom(tmp_path: Path) -> None:
     f = tmp_path / "c.toml"
     f.write_bytes(b'\xef\xbb\xbf[backup]\nsources = ["/srv"]\n')
     assert config.load_file(f).backup.sources == ["/srv"]
+
+
+def test_build_interactive_from_current_can_replace_a_list() -> None:
+    current = config.build_interactive(FakePrompter(_interactive_answers()))
+    p = FakePrompter(
+        [
+            ("Keep the paths to back up: /srv/a, /srv/b?", False),
+            ("Path to back up", "/srv/c"),
+            ("Path to back up", ""),
+            ("Keep the exclude patterns: thumbs?", True),
+            *_rest_with_enter(current),
+        ]
+    )
+    cfg = config.build_interactive(p, current)
+    p.done()
+    assert cfg.backup.sources == ["/srv/c"]
+    cfg.backup.sources = current.backup.sources
+    assert cfg == current
+
+
+def _rest_with_enter(current: config.Config) -> list[tuple[str, str | bool]]:
+    """Enter for every question after the exclude patterns; yes/no as `current` has it."""
+    return [
+        ("CACHEDIR", current.backup.exclude_caches),
+        ("one filesystem", current.backup.one_file_system),
+        *[(k, "") for k in ("daily", "weekly", "monthly", "yearly")],
+        *[(k, "") for k in ("every N days", "weekday", "read back", "Timezone", "log files")],
+        ("Send mail on", ""),
+        ("Keep the restore test paths", True),
+        ("latest snapshot", ""),
+        ("too old", True),
+        ("File pattern", ""),
+        ("hours", ""),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("interval", "weekday", "text"),
+    [
+        (7, "sun", "on sun, at least 7 day(s) apart"),
+        (3, "", "on any day, at least 3 day(s) apart"),
+        (0, "sun", "every run on sun"),
+        (0, "", "every run"),
+    ],
+)
+def test_prune_rule(interval: int, weekday: str, text: str) -> None:
+    assert config.prune_rule(config.Maintenance(interval, weekday)) == text

@@ -181,7 +181,11 @@ def _create_repo(values: Mapping[str, str], repo: str) -> Outcome:
     return _passed(f"created a restic repository at {repo}")
 
 
-def check_repo(values: Mapping[str, str], prompter: Prompter, *, yes: bool) -> Outcome:
+def check_repo(
+    values: Mapping[str, str], prompter: Prompter, *, yes: bool, offer_create: bool = True
+) -> Outcome:
+    """Open the repository. A missing one is offered to be created, unless not `offer_create`
+    (doctor: a repository that went missing must not be quietly replaced by an empty one)."""
     repo = values["RESTIC_REPOSITORY"]
     try:
         state, result = restic.open_repo(values)
@@ -193,6 +197,11 @@ def check_repo(values: Mapping[str, str], prompter: Prompter, *, yes: bool) -> O
         return _failed("repository exists but the password is wrong", "check RESTIC_PASSWORD")
     if state is restic.RepoState.ERROR:
         return _failed("cannot open the repository", result.tail())
+    if not offer_create:
+        return _failed(
+            f"no restic repository at {repo}",
+            "check RESTIC_REPOSITORY (`rbs3 update-profile`); was the repository deleted?",
+        )
     question = f"No restic repository at {repo}. Create one now?"
     if ui.decide(prompter, question, default=True, yes=yes):
         return _create_repo(values, repo)
@@ -226,30 +235,41 @@ def send_test_mail(values: Mapping[str, str], name: str) -> Outcome:
 # --- all -----------------------------------------------------------------------------------------
 
 
-def _show(outcome: Outcome) -> bool:
+def show(outcome: Outcome) -> bool:
+    """Print `outcome` as a ✔/✖ line; its `ok`."""
     ui.check(outcome.ok, outcome.title, outcome.detail)
     return outcome.ok
 
 
-def run_all(values: Mapping[str, str], name: str, prompter: Prompter, *, yes: bool) -> bool:
+def run_all(
+    values: Mapping[str, str],
+    name: str,
+    prompter: Prompter,
+    *,
+    yes: bool,
+    read_only: bool = False,
+) -> bool:
     """Run every check in order and print each result. True when all passed.
 
     A check that depends on an earlier one (the repository needs restic and S3 access) is
-    skipped when that one failed, since it could only repeat the same problem.
+    skipped when that one failed, since it could only repeat the same problem. `read_only`
+    (doctor) changes nothing and sends nothing: a missing repository is not offered to be
+    created, and no test email is offered; the SMTP login is still checked.
     """
-    results = [_show(check_restic())]
+    results = [show(check_restic())]
     client = s3probe.Client.from_values(values)
-    s3_ok = _show(check_s3_read(client))
+    s3_ok = show(check_s3_read(client))
     results.append(s3_ok)
     if s3_ok:
-        results.append(_show(check_s3_write(client)))
+        results.append(show(check_s3_write(client)))
     if all(results):
-        results.append(_show(check_repo(values, prompter, yes=yes)))
+        results.append(show(check_repo(values, prompter, yes=yes, offer_create=not read_only)))
     else:
         ui.skip("repository not checked: needs restic and S3 access")
     if values.get("SMTP_SERVER"):
-        smtp_ok = _show(check_smtp(values))
+        smtp_ok = show(check_smtp(values))
         results.append(smtp_ok)
-        if smtp_ok and ui.decide(prompter, "Send a test email now?", default=False, yes=yes):
-            results.append(_show(send_test_mail(values, name)))  # reports would fail the same way
+        offer_mail = smtp_ok and not read_only
+        if offer_mail and ui.decide(prompter, "Send a test email now?", default=False, yes=yes):
+            results.append(show(send_test_mail(values, name)))  # reports would fail the same way
     return all(results)

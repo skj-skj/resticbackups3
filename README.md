@@ -9,8 +9,10 @@ rbs3 backup <profile> --mail
 rbs3 cronjob <profile> "0 4 * * *" --mail --silent
 ```
 
-**Status: early development.** `rbs3 init`, `rbs3 backup` (with retention, prune, check and
-email reports) and `rbs3 restore` (with `--test`) and `rbs3 snapshots` work; cron comes next.
+**Status: early development.** Every command of the first version is in: `init`, `backup`
+(with retention, prune, check and email reports), `restore` (with `--test`), `snapshots`,
+`cronjob`, `status`, `list`, `update-profile`, `update-config`, `doctor`, `delete-profile` and
+`adopt`.
 
 ## Create a profile
 
@@ -168,9 +170,71 @@ Restores lock the profile like backups do, write their log to
 `/var/log/resticbackups3/<profile>/restore/` (`restore-test/` for tests), and mail with
 `--mail`. Exit codes are those of `backup`; a "no" at a prompt exits `130`.
 
+## Run it from cron
+
+```
+rbs3 cronjob <profile> "<schedule>" [--mail] [--silent] [--restore-test]
+rbs3 cronjob rm <profile> [--restore-test]
+rbs3 cronjob list
+```
+
+`rbs3 cronjob coolimmich "0 4 * * *" --mail --silent` writes
+`/etc/cron.d/resticbackups3-coolimmich`, which runs `rbs3 backup coolimmich --mail --silent`
+as root at 04:00. With `--restore-test` the same file gets a second job that runs
+`rbs3 restore coolimmich --test` instead; give it a time when no backup runs, or it finds the
+profile locked. Running `cronjob` again replaces that job; `cronjob rm` removes both (or, with
+`--restore-test`, only the test).
+
+- The schedule has the 5 cron fields (minute, hour, day of month, month, day of week), or is
+  one of `@hourly`, `@daily`, `@weekly`, `@monthly`, `@yearly`. Fields take `*`, numbers,
+  ranges (`1-5`), steps after `*` or a range (`*/15`, `0-30/10`) and lists (`1,15`); a month or weekday name (`sun`, `jan`)
+  must stand alone in its field, as some crons take no ranges of names. rbs3 prints the next 3
+  runs, so you can see the schedule does what you meant.
+- Times are the system's timezone: Debian's and Ubuntu's cron ignore `CRON_TZ`, so rbs3 writes
+  none.
+- It warns when a backup schedule never runs on `maintenance.prune_weekday` (it would never
+  prune), and when `--mail` is left out (then only the log knows of a failed run).
+- The job runs the absolute path of the Python that runs rbs3, so it works wherever pipx, uv or
+  pip put it. `rbs3 status` and `rbs3 doctor` say when that Python is gone (rbs3 was
+  uninstalled, or moved from pipx to uv); running `rbs3 cronjob` again fixes it.
+
+## Look after a profile
+
+```
+rbs3 list                                  # every profile: sources, last backup, cron jobs
+rbs3 status <profile>                      # settings, last runs, cron jobs, repository size
+rbs3 doctor <profile>                      # run init's checks again, plus the local files
+rbs3 update-profile <profile> [CRED SOURCE] [--yes]
+rbs3 update-config <profile> [--config FILE] [--yes]
+rbs3 delete-profile <profile> [--yes]
+rbs3 adopt <profile> --tag OLD [--host OLD] [--yes]
+```
+
+- `update-profile` changes only the keys you give, in an env file, the environment or flags, as
+  with `init` (`--smtp-server ''` turns email off). With nothing given it asks for every key,
+  showing secrets masked; Enter keeps a value. The result is checked as `init` checks it before
+  it is saved. A new `RESTIC_PASSWORD` must be one the repository already accepts: change the
+  repository's own password with `restic key passwd` first.
+- `update-config` replaces the settings with `--config FILE`, or asks each question with the
+  current value as its default. It also replaces a `config.toml` that no longer loads.
+- `doctor` checks restic, S3 access, the repository and password, SMTP, `config.toml` (and that
+  the sources exist), `state.json` and the cron jobs. It changes and sends nothing: a missing
+  repository is reported, not created, and SMTP is checked by logging in, without a test
+  email. Exit code 0 when everything passed, 1 otherwise.
+- `status` and `list` only read, so they run beside a backup; `list` needs no sudo.
+- `delete-profile` deletes the profile's settings, secrets, state, logs and cron jobs, after
+  asking. The repository and its snapshots stay; save `RESTIC_PASSWORD` first if the profile
+  holds your only copy.
+- `adopt` takes over snapshots made without rbs3 (by an older backup script, say). It lists the
+  snapshots that have tag `OLD` (and host `OLD`), asks, and tags them `rbs3` and
+  `profile:<profile>`; snapshots that already belong to another rbs3 profile are left alone.
+  From then on `restore` and `snapshots` include them, and the next
+  backup's `forget` applies the profile's retention to them, which removes those it does not
+  keep. It is locked and logged like a backup (`/var/log/resticbackups3/<profile>/adopt/`).
+
 ## Install
 
-Needs Linux, Python 3.12 or newer, and restic 0.16 or newer.
+Needs Linux, Python 3.12 or newer, restic 0.16 or newer, and cron for scheduled runs.
 
 | Tool | Install | Update |
 |---|---|---|
