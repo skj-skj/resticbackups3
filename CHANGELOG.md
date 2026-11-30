@@ -2,6 +2,15 @@
 
 <!-- version list -->
 
+## v0.3.0 (2026-11-30)
+
+### Features
+
+- Rbs3 backup runs a locked, logged backup with progress and a summary
+  ([#4](https://github.com/skj-skj/resticbackups3/pull/4),
+  [`979eedc`](https://github.com/skj-skj/resticbackups3/commit/979eedceabf0ec0f3a4f278acb45fb8f1fc4ab63))
+
+
 ## v0.2.0 (2026-11-30)
 
 ### Continuous Integration
