@@ -51,7 +51,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        restic: ["apt", "latest"]  # 0.16 from Ubuntu: no exit codes 10/12 yet, so stderr is matched
+        # 0.16.4: Ubuntu 24.04's restic (the VPS's), with no exit codes 10/11/12 yet, so stderr
+        # is matched. Pinned as a release binary: apt on ubuntu-latest has moved on to 0.18.
+        restic: ["0.16.4", "latest"]
     env:
       RBS3_IT_ENDPOINT: http://127.0.0.1:9000
       RBS3_IT_BUCKET: rbs3-it
@@ -63,15 +65,12 @@ jobs:
         with:
           python-version: "3.12"
       - run: python -m pip install -e ".[dev]"
-      - name: Install restic (apt)
-        if: matrix.restic == 'apt'
-        run: sudo apt-get update && sudo apt-get install -y restic
-      - name: Install restic (latest release)
-        if: matrix.restic == 'latest'
+      - name: Install restic (${{ matrix.restic }} release)
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ matrix.restic != 'latest' && format('v{0}', matrix.restic) || '' }}
         run: |
-          gh release download -R restic/restic --pattern 'restic_*_linux_amd64.bz2' -O restic.bz2
+          gh release download $TAG -R restic/restic --pattern 'restic_*_linux_amd64.bz2' -O restic.bz2
           bunzip2 restic.bz2 && sudo install -m 0755 restic /usr/local/bin/restic
       - run: restic version
       - name: Start an S3 server (Versity Gateway)
