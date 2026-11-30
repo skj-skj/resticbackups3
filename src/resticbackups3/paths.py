@@ -11,6 +11,8 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
+from resticbackups3.errors import Rbs3Error
+
 APP = "resticbackups3"
 
 DIR_MODE = 0o755
@@ -75,8 +77,8 @@ def atomic_write(path: Path, data: str, mode: int) -> None:
     """
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
     try:
-        os.fchmod(fd, mode)
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:  # closes fd even if fchmod fails
+            os.fchmod(f.fileno(), mode)
             f.write(data)
             f.flush()
             os.fsync(f.fileno())
@@ -90,3 +92,17 @@ def atomic_write(path: Path, data: str, mode: int) -> None:
         os.fsync(dir_fd)
     finally:
         os.close(dir_fd)
+
+
+def read_text(path: Path, what: str) -> str:
+    """Read a UTF-8 file the user gave (a BOM is allowed), or raise an Rbs3Error naming `what`."""
+    try:
+        return path.read_text(encoding="utf-8-sig")
+    except FileNotFoundError:
+        raise Rbs3Error(f"{what} {path} does not exist") from None
+    except IsADirectoryError:
+        raise Rbs3Error(f"{what} {path} is a directory") from None
+    except PermissionError:
+        raise Rbs3Error(f"{what} {path} is not readable") from None
+    except UnicodeDecodeError:
+        raise Rbs3Error(f"{what} {path} is not UTF-8 text") from None

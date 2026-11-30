@@ -164,9 +164,97 @@ def test_build_interactive_dash_means_any_weekday() -> None:
     assert config.build_interactive(p).maintenance.prune_weekday == ""
 
 
-def test_build_interactive_asks_again_after_a_mistake() -> None:
-    wrong = _interactive_answers(weekday="someday")
-    p = FakePrompter([*wrong, ("again", True), *_interactive_answers()])
+def _with_retry(question: str, wrong: str) -> list[tuple[str, str | bool]]:
+    """The normal answers, with a wrong answer to `question` first and then the normal one."""
+    answers = _interactive_answers()
+    i = next(n for n, (q, _) in enumerate(answers) if q == question)
+    return [*answers[:i], (question, wrong), *answers[i:]]
+
+
+@pytest.mark.parametrize(
+    ("question", "wrong"),
+    [
+        ("weekday", "someday"),
+        ("daily", "²"),  # str.isdigit() is true for it, int() is not
+        ("daily", "\u0665"),  # an Arabic-Indic 5
+        ("read back", "\u0665%"),
+        ("Timezone", "Mars/Base"),
+        ("Exclude pattern", "[unclosed"),
+        ("Path to back up", "relative/path"),
+        ("hours", "-1"),
+    ],
+)
+def test_build_interactive_asks_only_the_wrong_answer_again(question: str, wrong: str) -> None:
+    p = FakePrompter(_with_retry(question, wrong))
+    cfg = config.build_interactive(p)
+    p.done()  # the other questions were asked once
+    assert cfg == config.build_interactive(FakePrompter(_interactive_answers()))
+
+
+def test_build_interactive_needs_one_retention_above_zero() -> None:
+    answers = _interactive_answers()
+    i = next(n for n, (q, _) in enumerate(answers) if q == "daily")
+    zeros = [("daily", "0"), ("weekly", "0"), ("monthly", "0"), ("yearly", "0"), ("yearly", "1")]
+    p = FakePrompter([*answers[:i], *zeros, *answers[i + 4 :]])
     cfg = config.build_interactive(p)
     p.done()
-    assert cfg.maintenance.prune_weekday == "sun"
+    assert (cfg.retention.keep_daily, cfg.retention.keep_yearly) == (0, 1)
+
+
+def _problems(data: dict[str, Any]) -> list[str]:
+    with pytest.raises(config.ConfigError) as exc:
+        config.parse(data)
+    return exc.value.problems
+
+
+def test_a_section_that_is_not_a_table_is_reported_once() -> None:
+    assert _problems({"backup": 1}).count("[backup] must be a table") == 1
+    assert _problems({**MINIMAL, "freshness_check": 5}) == ["[freshness_check] must be a table"]
+
+
+def test_check_subset_needs_ascii_digits() -> None:
+    problems = _problems({**MINIMAL, "maintenance": {"check_subset": "\u0665%"}})
+    assert any("check_subset" in p for p in problems)
+
+
+# What Go's filepath.Match (used by restic) says, checked with go 1.x on 2026-11-29.
+@pytest.mark.parametrize(
+    ("pattern", "bad"),
+    [
+        ("[", True),
+        ("a[b", True),
+        ("[]a]", True),
+        ("[^]", True),
+        ("[]", True),
+        ("[a-]", True),
+        ("[a-", True),
+        ("[-a]", True),
+        ("a\\", True),
+        ("ok/[x", True),  # restic matches each / part on its own
+        ("*.tmp", False),
+        ("[abc]", False),
+        ("[z-a]", False),
+        ("\\[", False),
+        ("[\\]]", False),
+        ("**/x", False),
+        ("[!a]", False),
+        ("a]b", False),
+    ],
+)
+def test_exclude_patterns_like_restic(pattern: str, bad: bool) -> None:
+    data = {"backup": {"sources": ["/srv"], "exclude": [pattern]}}
+    if bad:
+        assert any("not a valid pattern" in p for p in _problems(data))
+    else:
+        assert config.parse(data).backup.exclude == [pattern]
+
+
+def test_sources_are_cleaned_and_deduplicated() -> None:
+    cfg = config.parse({"backup": {"sources": ["/a", "/a/", "//b", "/c//d/"]}})
+    assert cfg.backup.sources == ["/a", "/b", "/c/d"]
+
+
+def test_load_file_accepts_a_bom(tmp_path: Path) -> None:
+    f = tmp_path / "c.toml"
+    f.write_bytes(b'\xef\xbb\xbf[backup]\nsources = ["/srv"]\n')
+    assert config.load_file(f).backup.sources == ["/srv"]

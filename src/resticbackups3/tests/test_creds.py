@@ -94,10 +94,11 @@ def test_full_interactive_with_mail() -> None:
     )
     g = creds.gather(flags=_flags(), env_file=None, use_environment=False, prompter=p)
     p.done()
+    assert p.confirmed_secrets == ["Restic repository password"]  # only it is typed twice
     v = creds.normalize(g.values)
     assert v["AWS_DEFAULT_REGION"] == "auto"
     assert v["SMTP_SECURITY"] == "ssl"
-    assert v["SMTP_PASSWORD"] == "abcdefghijklmnop"
+    assert v["SMTP_PASSWORD"] == "abcd efgh ijkl mnop"  # spaces inside are kept
     assert v["MAIL_TO"] == "me@example.com"
     assert "MAIL_FROM" not in v
     assert creds.validate(v) == []
@@ -153,7 +154,7 @@ def test_legacy_gmail_keys_and_unknown_keys(tmp_path: Path) -> None:
     v = creds.normalize(g.values)
     assert v["SMTP_SERVER"] == "smtp.gmail.com"
     assert v["SMTP_USER"] == "me@gmail.com"
-    assert v["SMTP_PASSWORD"] == "ab"
+    assert v["SMTP_PASSWORD"] == "a b"  # not rewritten: give a Gmail app password unspaced
     assert g.ignored == ["HOST_TAG"]
 
 
@@ -163,6 +164,8 @@ def test_legacy_gmail_keys_and_unknown_keys(tmp_path: Path) -> None:
         ({"RESTIC_REPOSITORY": "/srv/repo"}, "must be an S3 repository"),
         ({"RESTIC_REPOSITORY": "s3:https://host"}, "needs a host and a bucket"),
         ({"SMTP_SERVER": "s", "SMTP_PORT": "99999"}, "SMTP_PORT"),
+        ({"SMTP_SERVER": "s", "SMTP_PORT": "²"}, "SMTP_PORT"),  # isdigit() but int() fails
+        ({"SMTP_SERVER": "s", "SMTP_PORT": "\u0665\u0668\u0667"}, "SMTP_PORT"),  # Arabic-Indic 587
         ({"SMTP_SERVER": "s", "SMTP_SECURITY": "tls"}, "SMTP_SECURITY"),
         ({"SMTP_SERVER": "s", "MAIL_TO": "a@b.c, nope"}, "'nope' is not an email"),
         ({"SMTP_SERVER": "s", "MAIL_FROM": "a@b.c,d@e.f"}, "MAIL_FROM must be one address"),
@@ -197,3 +200,29 @@ def test_mask() -> None:
     assert creds.mask("RESTIC_PASSWORD", "hunter2") == "********"
     assert creds.mask("AWS_SECRET_ACCESS_KEY", "short") == "****"
     assert creds.mask("RESTIC_REPOSITORY", REPO) == REPO
+
+
+def test_missing_restic_password_is_asked_twice(tmp_path: Path) -> None:
+    f = _env_file(tmp_path, {k: v for k, v in BASE.items() if k != "RESTIC_PASSWORD"})
+    p = FakePrompter([("Restic repository password", "pw")])
+    g = creds.gather(flags=_flags(), env_file=f, use_environment=False, prompter=p)
+    p.done()
+    assert p.confirmed_secrets == ["Restic repository password"]
+    assert g.values["RESTIC_PASSWORD"] == "pw"
+
+
+def test_required_lists_follow_the_keys() -> None:
+    assert creds.REQUIRED == [
+        "RESTIC_REPOSITORY",
+        "AWS_ACCESS_KEY_ID",
+        "AWS_SECRET_ACCESS_KEY",
+        "RESTIC_PASSWORD",
+    ]
+    assert creds.SMTP_REQUIRED == [
+        "SMTP_PORT",
+        "SMTP_SECURITY",
+        "SMTP_USER",
+        "SMTP_PASSWORD",
+        "MAIL_TO",
+    ]
+    assert creds.mask("SMTP_PASSWORD", "anything") == "********"

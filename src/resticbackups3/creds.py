@@ -11,41 +11,57 @@ import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Literal
 
 from resticbackups3 import profile, ui
 from resticbackups3.errors import Rbs3Error
 from resticbackups3.ui import Prompter
+from resticbackups3.utils import parse_int, split_list
 
 
 @dataclass(frozen=True)
 class Key:
     name: str
     label: str
-    secret: bool = False
-    smtp: bool = False
+    required: bool = False  # for an smtp key: required when SMTP_SERVER is set
+    secret: bool = False  # asked without echo, warned about as a flag
+    smtp: bool = False  # dropped when mail is off
+    confirm: bool = False  # typed twice at the prompt
+    mask: Literal["full", "partial", "hidden"] = "full"  # partial = `AKIA…7Q`
 
 
 KEYS: tuple[Key, ...] = (
     Key(
         "RESTIC_REPOSITORY",
         "Restic repository (s3:https://<account>.r2.cloudflarestorage.com/<bucket>)",
+        required=True,
     ),
-    Key("AWS_ACCESS_KEY_ID", "S3 access key id"),
-    Key("AWS_SECRET_ACCESS_KEY", "S3 secret access key", secret=True),
-    Key("RESTIC_PASSWORD", "Restic repository password", secret=True),
+    Key("AWS_ACCESS_KEY_ID", "S3 access key id", required=True, mask="partial"),
+    Key(
+        "AWS_SECRET_ACCESS_KEY", "S3 secret access key", required=True, secret=True, mask="partial"
+    ),
+    # Asked twice: a typo here makes every backup impossible to restore.
+    Key(
+        "RESTIC_PASSWORD",
+        "Restic repository password",
+        required=True,
+        secret=True,
+        confirm=True,
+        mask="hidden",
+    ),
     Key("AWS_DEFAULT_REGION", "S3 region"),
     Key("SMTP_SERVER", "SMTP server", smtp=True),
-    Key("SMTP_PORT", "SMTP port", smtp=True),
-    Key("SMTP_SECURITY", "SMTP security (starttls or ssl)", smtp=True),
-    Key("SMTP_USER", "SMTP user", smtp=True),
-    Key("SMTP_PASSWORD", "SMTP password", secret=True, smtp=True),
-    Key("MAIL_TO", "Send reports to (comma-separated)", smtp=True),
+    Key("SMTP_PORT", "SMTP port", required=True, smtp=True),
+    Key("SMTP_SECURITY", "SMTP security (starttls or ssl)", required=True, smtp=True),
+    Key("SMTP_USER", "SMTP user", required=True, smtp=True),
+    Key("SMTP_PASSWORD", "SMTP password", required=True, secret=True, smtp=True, mask="hidden"),
+    Key("MAIL_TO", "Send reports to (comma-separated)", required=True, smtp=True),
     Key("MAIL_FROM", "Send reports from", smtp=True),
 )
 KEY_NAMES = [k.name for k in KEYS]
 BY_NAME = {k.name: k for k in KEYS}
-REQUIRED = ["RESTIC_REPOSITORY", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "RESTIC_PASSWORD"]
-SMTP_REQUIRED = ["SMTP_PORT", "SMTP_SECURITY", "SMTP_USER", "SMTP_PASSWORD", "MAIL_TO"]
+REQUIRED = [k.name for k in KEYS if k.required and not k.smtp]
+SMTP_REQUIRED = [k.name for k in KEYS if k.required and k.smtp]
 SECRET_NAMES = frozenset(k.name for k in KEYS if k.secret)
 
 # The keys of the pre-rbs3 script's env file, mapped onto SMTP_* (Gmail only).
@@ -125,9 +141,11 @@ def _ask(key: str, prompter: Prompter, default: str | None = None) -> str:
     k = BY_NAME[key]
     while True:
         value = (
-            prompter.secret(k.label) if k.secret else prompter.ask(k.label, default=default)
+            prompter.secret(k.label, confirm=k.confirm)
+            if k.secret
+            else prompter.ask(k.label, default=default)
         ).strip()
-        if value or key not in REQUIRED + SMTP_REQUIRED:
+        if value or not k.required:
             return value
         ui.warn(f"{key} is required")
 
@@ -179,13 +197,14 @@ def validate(values: Mapping[str, str]) -> list[str]:
             problems.append(str(e))
     if values.get("SMTP_SERVER"):
         port = values.get("SMTP_PORT", "")
-        if port and not (port.isdigit() and 1 <= int(port) <= 65535):
+        number = parse_int(port)
+        if port and (number is None or not 1 <= number <= 65535):
             problems.append(f"SMTP_PORT must be a port number (1-65535), not {port!r}")
         security = values.get("SMTP_SECURITY", "")
         if security and security not in ("starttls", "ssl"):
             problems.append(f"SMTP_SECURITY must be 'starttls' or 'ssl', not {security!r}")
         for key in ("MAIL_TO", "MAIL_FROM"):
-            for addr in filter(None, (a.strip() for a in values.get(key, "").split(","))):
+            for addr in split_list(values.get(key, "")):
                 if not _EMAIL_RE.match(addr):
                     problems.append(f"{key}: {addr!r} is not an email address")
         if "," in values.get("MAIL_FROM", ""):
@@ -194,14 +213,16 @@ def validate(values: Mapping[str, str]) -> list[str]:
 
 
 def normalize(values: Mapping[str, str]) -> dict[str, str]:
-    """The form that is saved: SMTP keys dropped when mail is off, app-password spaces removed."""
+    """The form that is saved: values stripped, SMTP keys dropped when mail is off.
+
+    Spaces inside a value, SMTP_PASSWORD included, are kept: a Gmail app password must be given
+    without the spaces Google shows it with.
+    """
     out = {k: v.strip() for k, v in values.items() if k in BY_NAME and v.strip()}
     if not out.get("SMTP_SERVER"):
         out = {k: v for k, v in out.items() if not BY_NAME[k].smtp}
-    if "SMTP_PASSWORD" in out:
-        out["SMTP_PASSWORD"] = "".join(out["SMTP_PASSWORD"].split())
     if "MAIL_TO" in out:
-        out["MAIL_TO"] = ",".join(a.strip() for a in out["MAIL_TO"].split(",") if a.strip())
+        out["MAIL_TO"] = ",".join(split_list(out["MAIL_TO"]))
     return out
 
 
@@ -236,8 +257,9 @@ def parse_repository(repo: str) -> S3Repo:
 
 def mask(key: str, value: str) -> str:
     """How a value is shown back: passwords hidden, keys as `AKIA…7Q`, the rest in full."""
-    if key in ("RESTIC_PASSWORD", "SMTP_PASSWORD"):
+    how = BY_NAME[key].mask
+    if how == "hidden":
         return "********"
-    if key in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"):
+    if how == "partial":
         return value[:4] + "…" + value[-2:] if len(value) > 8 else "****"
     return value

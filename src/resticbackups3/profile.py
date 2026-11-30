@@ -15,6 +15,7 @@ RESERVED = frozenset({"rm", "list", "all"})
 
 _KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _SAFE_VALUE_RE = re.compile(r"^[A-Za-z0-9_@%+=:,./-]*$")
+_EXPORT_RE = re.compile(r"^export\s+")
 
 
 def check_name(name: str) -> str | None:
@@ -44,14 +45,12 @@ def parse_env(text: str, source: str = ".env") -> dict[str, str]:
         line = raw.strip()
         if not line or line.startswith("#"):
             continue
-        if line.startswith("export "):
-            line = line[len("export ") :].lstrip()
+        line = _EXPORT_RE.sub("", line, count=1)
         key, sep, value = line.partition("=")
         key = key.strip()
         if not sep or not _KEY_RE.match(key):
             raise Rbs3Error(f"{source}, line {n}: expected KEY=VALUE")
-        value = value.strip()
-        if value[:1] in ("'", '"'):
+        if value.lstrip()[:1] in ("'", '"'):
             try:
                 parts = shlex.split(value, comments=True, posix=True)
             except ValueError as e:
@@ -60,7 +59,9 @@ def parse_env(text: str, source: str = ".env") -> dict[str, str]:
                 raise Rbs3Error(f"{source}, line {n}: unexpected text after the quoted value")
             value = parts[0]
         else:
-            value = re.split(r"\s+#", value, maxsplit=1)[0].rstrip()
+            # As in a shell, `#` starts a comment only after whitespace: `A= # x` is empty,
+            # `A=#x` is "#x". The split runs before the strip so the first case is caught.
+            value = re.split(r"\s#", value, maxsplit=1)[0].strip()
         out[key] = value
     return out
 
@@ -86,15 +87,7 @@ def render_env(values: Mapping[str, str], order: list[str]) -> str:
 
 
 def read_env_file(path: Path) -> dict[str, str]:
-    try:
-        text = path.read_text(encoding="utf-8")
-    except FileNotFoundError:
-        raise Rbs3Error(f"env file {path} does not exist") from None
-    except PermissionError:
-        raise Rbs3Error(f"env file {path} is not readable") from None
-    except UnicodeDecodeError:
-        raise Rbs3Error(f"env file {path} is not UTF-8 text") from None
-    return parse_env(text, str(path))
+    return parse_env(paths.read_text(path, "env file"), str(path))
 
 
 # --- saving -----------------------------------------------------------------------------------

@@ -13,6 +13,7 @@ from pathlib import Path
 from resticbackups3 import __version__, config, creds, profile, ui
 from resticbackups3.errors import Rbs3Error
 from resticbackups3.ui import Prompter, TerminalPrompter
+from resticbackups3.utils import bullet_list
 
 EXIT_OK = 0
 EXIT_FAILED = 1
@@ -85,13 +86,15 @@ def _elevate(argv: Sequence[str], use_environment: bool) -> None:
     """Run this same command again as root through sudo, then exit with its exit code.
 
     The absolute path of this Python is used, so an install in ~/.local works under sudo.
-    sudo drops the environment, so with --env-var the known keys are passed on by name.
+    sudo drops the environment, so with --env-var the known keys are passed on by name, and
+    RBS3_ROOT always is: without it the root run would write to the real /etc.
     """
     if os.geteuid() == 0 or os.environ.get("RBS3_NO_SUDO") == "1":
         return
     if shutil.which("sudo") is None:
         raise Rbs3Error("this command needs root, and sudo is not installed; run it as root")
-    preserve = [k for k in creds.KEY_NAMES if k in os.environ] if use_environment else []
+    keys = [k for k in creds.KEY_NAMES if k in os.environ] if use_environment else []
+    preserve = [*keys, "RBS3_ROOT"] if os.environ.get("RBS3_ROOT") else keys
     if preserve:
         # A strict sudoers rule may refuse to keep the environment: find out first, so the
         # message can say what to do instead. This also asks for the password once.
@@ -102,9 +105,16 @@ def _elevate(argv: Sequence[str], use_environment: bool) -> None:
         )
         if check.returncode != 0:
             if "preserve the environment" in check.stderr:
+                cannot = []
+                if keys:
+                    cannot.append("--env-var cannot work; use --env-file FILE or the prompts")
+                if "RBS3_ROOT" in preserve:
+                    cannot.append(
+                        "RBS3_ROOT cannot be passed on; run as root or set RBS3_NO_SUDO=1"
+                    )
                 raise Rbs3Error(
-                    "sudo is not allowed to keep environment variables here, so --env-var "
-                    "cannot work; use --env-file FILE or the prompts instead"
+                    "sudo is not allowed to keep environment variables here, so "
+                    + ", and ".join(cannot)
                 )
             sys.stderr.write(check.stderr)
             raise SystemExit(EXIT_FAILED)
@@ -132,13 +142,14 @@ def cmd_init(args: argparse.Namespace, prompter: Prompter) -> int:
     if gathered.secret_flags:
         ui.warn(
             "secrets given as flags (" + ", ".join(gathered.secret_flags) + ") end up in shell "
-            "history and in `ps`; prefer --env-file or the prompts"
+            "history, in `ps` and in sudo's log (/var/log/auth.log); prefer --env-file or the "
+            "prompts"
         )
     if gathered.ignored:
         ui.info("Ignored keys rbs3 does not use: " + ", ".join(gathered.ignored))
     problems = creds.validate(gathered.values)
     if problems:
-        raise Rbs3Error("credentials are not valid:\n  - " + "\n  - ".join(problems))
+        raise Rbs3Error(bullet_list("credentials are not valid", problems))
     values = creds.normalize(gathered.values)
 
     if args.config is not None:
@@ -154,7 +165,7 @@ def cmd_init(args: argparse.Namespace, prompter: Prompter) -> int:
     _print_summary(name, values, cfg)
     if not args.yes and prompter.interactive and not prompter.confirm("Save this profile?", True):
         ui.info("Nothing saved.")
-        return EXIT_FAILED
+        return EXIT_CANCELLED
 
     p = profile.save(
         name,
@@ -208,6 +219,6 @@ def main(argv: Sequence[str] | None = None, prompter: Prompter | None = None) ->
     except Rbs3Error as e:
         ui.error(str(e))
         return EXIT_FAILED
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, EOFError):  # Ctrl+C, or Ctrl+D at a prompt
         ui.error("cancelled")
         return EXIT_CANCELLED

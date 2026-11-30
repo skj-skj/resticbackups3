@@ -34,6 +34,9 @@ D="double \\"quoted\\" $HOME"
 E=pass#word
 F=
 G='it'\\''s'
+H= # only a comment
+I=#hash-first
+export	J=tab
 """
     assert profile.parse_env(text) == {
         "A": "plain",
@@ -43,6 +46,9 @@ G='it'\\''s'
         "E": "pass#word",
         "F": "",
         "G": "it's",
+        "H": "",  # a shell reads `H= # x` as empty, too
+        "I": "#hash-first",
+        "J": "tab",
     }
 
 
@@ -96,3 +102,14 @@ def test_atomic_write_replaces_and_sets_mode(tmp_path: Path) -> None:
     assert f.read_text() == "new"
     assert _mode(f) == 0o600
     assert [x.name for x in d.iterdir()] == ["f"]  # the temp file is gone
+
+
+def test_read_env_file_accepts_a_bom(tmp_path: Path) -> None:
+    f = tmp_path / "win.env"
+    f.write_bytes(b"\xef\xbb\xbfRESTIC_PASSWORD=pw\r\n")
+    assert profile.read_env_file(f) == {"RESTIC_PASSWORD": "pw"}
+
+
+def test_read_env_file_that_is_a_directory(tmp_path: Path) -> None:
+    with pytest.raises(Rbs3Error, match="is a directory"):
+        profile.read_env_file(tmp_path)

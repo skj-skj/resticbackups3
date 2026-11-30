@@ -38,6 +38,7 @@ class FakePrompter:
         self.answers = list(answers)
         self._interactive = interactive
         self.asked: list[str] = []
+        self.confirmed_secrets: list[str] = []  # secrets asked with confirm=True
 
     @property
     def interactive(self) -> bool:
@@ -57,6 +58,8 @@ class FakePrompter:
         return default if answer == "" and default is not None else answer
 
     def secret(self, question: str, confirm: bool = False) -> str:
+        if confirm:
+            self.confirmed_secrets.append(question)
         answer = self._next(question)
         assert isinstance(answer, str)
         return answer

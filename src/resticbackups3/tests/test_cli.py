@@ -130,7 +130,9 @@ def test_init_env_var_and_flags(
         prompter=FakePrompter([], interactive=False),
     )
     assert rc == 0
-    assert "--restic-password" in capsys.readouterr().err  # the shell-history warning
+    err = capsys.readouterr().err
+    assert "--restic-password" in err  # the shell-history warning
+    assert "/var/log/auth.log" in err  # the sudo re-run logs the whole command line
     saved = profile.read_env_file(rbs3_root / "etc/resticbackups3/demo/.env")
     assert saved["RESTIC_PASSWORD"] == "flagpw"
     assert saved["AWS_SECRET_ACCESS_KEY"] == "env-secret"
@@ -187,7 +189,7 @@ def test_init_asks_before_saving_on_tty(tmp_path: Path) -> None:
         prompter=p,
     )
     p.done()
-    assert rc == 1
+    assert rc == cli.EXIT_CANCELLED  # the user said no: not a failure
     assert not profile.exists("demo")
 
 
@@ -260,6 +262,7 @@ def test_sudo_argv_uses_this_python() -> None:
 def test_elevate_reexecs_through_sudo(monkeypatch: pytest.MonkeyPatch) -> None:
     calls: list[list[str]] = []
     monkeypatch.delenv("RBS3_NO_SUDO")
+    monkeypatch.delenv("RBS3_ROOT")
     monkeypatch.setattr(os, "geteuid", lambda: 1000)
     monkeypatch.setattr(cli.shutil, "which", lambda _: "/usr/bin/sudo")
 
@@ -286,3 +289,73 @@ def test_elevate_reports_refused_preserve_env(
     monkeypatch.setattr(cli.subprocess, "run", lambda *a, **k: refused)
     assert cli.main(["init", "demo", "--env-var"]) == 1
     assert "use --env-file FILE or the prompts" in capsys.readouterr().err
+
+
+def test_elevate_keeps_rbs3_root(monkeypatch: pytest.MonkeyPatch, rbs3_root: Path) -> None:
+    """sudo drops the environment: without RBS3_ROOT the root run would write the real /etc."""
+    runs: list[list[str]] = []
+    execs: list[list[str]] = []
+    monkeypatch.delenv("RBS3_NO_SUDO")
+    monkeypatch.setattr(os, "geteuid", lambda: 1000)
+    monkeypatch.setattr(cli.shutil, "which", lambda _: "/usr/bin/sudo")
+
+    def fake_run(argv: list[str], **_: object) -> subprocess.CompletedProcess[str]:
+        runs.append(argv)
+        return subprocess.CompletedProcess(argv, 0, stderr="")
+
+    def fake_exec(_file: str, argv: list[str]) -> None:
+        execs.append(argv)
+        raise SystemExit(0)
+
+    monkeypatch.setattr(cli.subprocess, "run", fake_run)
+    monkeypatch.setattr(os, "execvp", fake_exec)
+    with pytest.raises(SystemExit):
+        cli.main(["init", "demo"])
+    assert runs == [["sudo", "--preserve-env=RBS3_ROOT", "true"]]
+    assert execs == [cli.sudo_argv(["init", "demo"], ["RBS3_ROOT"])]
+
+
+def test_elevate_refused_preserve_env_names_rbs3_root(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.delenv("RBS3_NO_SUDO")
+    monkeypatch.setattr(os, "geteuid", lambda: 1000)
+    monkeypatch.setattr(cli.shutil, "which", lambda _: "/usr/bin/sudo")
+    refused = subprocess.CompletedProcess(
+        [], 1, stderr="sudo: sorry, you are not allowed to preserve the environment\n"
+    )
+    monkeypatch.setattr(cli.subprocess, "run", lambda *a, **k: refused)
+    assert cli.main(["init", "demo"]) == 1
+    err = capsys.readouterr().err
+    assert "RBS3_ROOT cannot be passed on" in err
+    assert "--env-var" not in err
+
+
+class _EofPrompter(FakePrompter):
+    def ask(self, question: str, default: str | None = None) -> str:
+        raise EOFError  # what rich's Prompt raises on Ctrl+D
+
+
+def test_ctrl_d_at_a_prompt_cancels(capsys: pytest.CaptureFixture[str]) -> None:
+    assert cli.main(["init", "demo"], prompter=_EofPrompter([])) == cli.EXIT_CANCELLED
+    assert "cancelled" in capsys.readouterr().err
+    assert not profile.exists("demo")
+
+
+def test_bad_port_is_an_error_not_a_traceback(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    extra = "SMTP_SERVER=s\nSMTP_PORT=²\nSMTP_USER=u\nSMTP_PASSWORD=p\nMAIL_TO=a@b.c\n"
+    rc = cli.main(
+        [
+            "init",
+            "demo",
+            "--env-file",
+            str(_env_file(tmp_path, extra)),
+            "--config",
+            str(_config_file(tmp_path)),
+        ],
+        prompter=FakePrompter([], interactive=False),
+    )
+    assert rc == 1
+    assert "SMTP_PORT must be a port number" in capsys.readouterr().err
