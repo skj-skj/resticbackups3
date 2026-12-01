@@ -43,7 +43,10 @@ ENV_KEYS = (
 # Exit codes from restic 0.17 on; 0.16 exits 1 for both, so stderr is matched as well.
 EXIT_NO_REPO = 10
 EXIT_WRONG_PASSWORD = 12
-_NO_REPO_MARKERS = ("is there a repository at the following location", "repository does not exist")
+_NO_REPO_MARKERS = ("repository does not exist",)
+# restic 0.16 adds "Is there a repository at the following location?" to every failure to open
+# the config file, a network error included; only these mean the file is not there.
+_NO_CONFIG_MARKERS = ("the specified key does not exist", "no such file or directory")
 _WRONG_PASSWORD_MARKERS = ("wrong password",)
 
 Version = tuple[int, int, int]
@@ -253,9 +256,19 @@ def error_lines(messages: Iterable[dict[str, Any]]) -> list[str]:
     out = []
     for m in messages:
         err = m.get("error")
-        text = err.get("message") if isinstance(err, dict) else err
-        out.append(str(text or m.get("item") or "unknown error").strip())
+        text = (err.get("message") or _path_error(err)) if isinstance(err, dict) else err
+        during = f"restic error during {m['during']}" if m.get("during") else ""
+        out.append(str(text or m.get("item") or during or "unknown error").strip())
     return out
+
+
+def _path_error(err: dict[str, Any]) -> str:
+    """restic 0.16 sends a Go *PathError as {"Op": "open", "Path": "/x", "Err": 13}."""
+    op, path, errno = err.get("Op"), err.get("Path"), err.get("Err")
+    if not (op and path):
+        return ""
+    reason = os.strerror(errno).lower() if isinstance(errno, int) else ""
+    return f"{op} {path}: {reason}" if reason else f"{op} {path}"
 
 
 # --- version -------------------------------------------------------------------------------------
@@ -302,6 +315,8 @@ def classify_open(r: Result) -> RepoState:
         return RepoState.WRONG_PASSWORD
     if r.returncode == EXIT_NO_REPO or _has(r.stderr, _NO_REPO_MARKERS):
         return RepoState.MISSING
+    if _has(r.stderr, ("unable to open config file",)) and _has(r.stderr, _NO_CONFIG_MARKERS):
+        return RepoState.MISSING  # restic 0.16
     return RepoState.ERROR
 
 

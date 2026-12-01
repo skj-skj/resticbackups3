@@ -92,6 +92,20 @@ def test_open_repo_passes_the_keys(fake_restic: FakeRestic) -> None:
             "Is there a repository at the following location?\ns3:https://h/b\n",
             restic.RepoState.MISSING,
         ),
+        (
+            1,
+            "Fatal: unable to open config file: stat /r/config: no such file or directory\n"
+            "Is there a repository at the following location?\n/r\n",
+            restic.RepoState.MISSING,
+        ),
+        # restic 0.16 asks "Is there a repository" after a network error too
+        (
+            1,
+            'Fatal: unable to open config file: Stat: Head "https://h/b/config": dial tcp: '
+            "lookup h on [::1]:53: connection refused\n"
+            "Is there a repository at the following location?\ns3:https://h/b\n",
+            restic.RepoState.ERROR,
+        ),
         (1, "Fatal: unable to open repository: connection refused\n", restic.RepoState.ERROR),
     ],
 )
@@ -166,6 +180,13 @@ def test_stream_stops_restic_when_the_callback_raises(
     [
         ({"error": {"message": "open /a: denied\n"}, "item": "/a"}, "open /a: denied"),
         ({"error": {}, "item": "/b"}, "/b"),  # restic 0.16 can send an empty error object
+        # restic 0.16 sends a Go *PathError; Err is the errno
+        (
+            {"error": {"Op": "open", "Path": "/c", "Err": 13}, "item": "/c"},
+            "open /c: permission denied",
+        ),
+        ({"error": {"Op": "lstat", "Path": "/d", "Err": "?"}, "item": "/d"}, "lstat /d"),
+        ({"error": {}, "during": "archival"}, "restic error during archival"),
         ({}, "unknown error"),
     ],
 )
