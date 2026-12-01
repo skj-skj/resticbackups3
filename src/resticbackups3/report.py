@@ -142,12 +142,12 @@ class Report:
 
     @property
     def title(self) -> str:
-        """`rbs3 coolimmich backup`, or `rbs3 coolimmich backup (dry run)`: a dry run's report
+        """`rbs3 mycoolimmich backup`, or `rbs3 mycoolimmich backup (dry run)`: a dry run's report
         must not pass for a real one."""
         return f"rbs3 {self.profile} {self.kind}" + (" (dry run)" if self.dry_run else "")
 
     def subject(self) -> str:
-        """`[OK] rbs3 coolimmich backup · 2026-11-29 · 4m 12s · host`."""
+        """`[OK] rbs3 mycoolimmich backup · 2026-11-29 · 4m 12s · host`."""
         return (
             f"[{self.status.name}] {self.title} · "
             f"{self.started:%Y-%m-%d} · {human_duration(self.duration)} · {self.host}"
