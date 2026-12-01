@@ -2,6 +2,15 @@
 
 <!-- version list -->
 
+## v0.8.3 (2026-12-01)
+
+### Bug Fixes
+
+- Tell restic 0.16 network errors from a missing repository
+  ([#12](https://github.com/skj-skj/resticbackups3/pull/12),
+  [`6a066c9`](https://github.com/skj-skj/resticbackups3/commit/6a066c9128e119cc18c59ebe260dd20c38293b02))
+
+
 ## v0.8.2 (2026-12-01)
 
 ### Bug Fixes
