@@ -201,8 +201,8 @@ rbs3 cronjob list
 `/etc/cron.d/resticbackups3-mycoolimmich`, which runs
 `rbs3 backup mycoolimmich --mail --silent` as root at 04:00. With `--restore-test` the same file
 gets a second job that runs `rbs3 restore mycoolimmich --test` instead; give it a time when no
-backup runs, or it finds the profile locked. Running `cronjob` again replaces that job; `cronjob rm` removes both (or, with
-`--restore-test`, only the test).
+backup runs, or it finds the profile locked. Running `cronjob` again replaces that job;
+`cronjob rm` removes both (or, with `--restore-test`, only the test).
 
 - The schedule has the 5 cron fields (minute, hour, day of month, month, day of week), or is
   one of `@hourly`, `@daily`, `@weekly`, `@monthly`, `@yearly`. Fields take `*`, numbers,
