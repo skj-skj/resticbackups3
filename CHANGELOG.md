@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v0.8.1 (2026-12-01)
+
+### Bug Fixes
+
+- Reword the README ([#10](https://github.com/skj-skj/resticbackups3/pull/10),
+  [`43c71c9`](https://github.com/skj-skj/resticbackups3/commit/43c71c9de3811bcfd8cc4873cf523ebd20c6ebc0))
+
+
 ## v0.8.0 (2026-12-01)
 
 ### Features
