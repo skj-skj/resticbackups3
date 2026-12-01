@@ -140,22 +140,16 @@ def test_smtp_defaults_port_and_security(tmp_path: Path) -> None:
     assert (g.values["SMTP_PORT"], g.values["SMTP_SECURITY"]) == ("587", "starttls")
 
 
-def test_legacy_gmail_keys_and_unknown_keys(tmp_path: Path) -> None:
-    f = _env_file(
-        tmp_path,
-        {**BASE, "GMAIL_USER": "me@gmail.com", "GMAIL_APP_PASSWORD": "a b", "HOST_TAG": "x"},
-    )
+def test_unknown_keys_are_ignored(tmp_path: Path) -> None:
+    f = _env_file(tmp_path, {**BASE, "MAIL_USER": "me@example.com", "HOST_TAG": "x"})
     g = creds.gather(
-        flags=_flags(MAIL_TO="me@gmail.com"),
+        flags=_flags(),
         env_file=f,
         use_environment=False,
         prompter=FakePrompter([], interactive=False),
     )
-    v = creds.normalize(g.values)
-    assert v["SMTP_SERVER"] == "smtp.gmail.com"
-    assert v["SMTP_USER"] == "me@gmail.com"
-    assert v["SMTP_PASSWORD"] == "a b"  # not rewritten: give a Gmail app password unspaced
-    assert g.ignored == ["HOST_TAG"]
+    assert g.ignored == ["HOST_TAG", "MAIL_USER"]
+    assert not any(k.startswith(("SMTP_", "MAIL_")) for k in g.values)
 
 
 @pytest.mark.parametrize(

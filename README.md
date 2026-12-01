@@ -35,6 +35,25 @@ secrets given as flags end up in shell history.
 | `SMTP_USER`, `SMTP_PASSWORD`, `MAIL_TO` | when `SMTP_SERVER` is set |
 | `MAIL_FROM` | no, default `SMTP_USER` |
 
+A complete env file, email included (leave out the `SMTP_*` and `MAIL_*` lines for no email):
+
+```
+RESTIC_REPOSITORY=s3:https://<account>.r2.cloudflarestorage.com/<bucket>/<prefix>
+AWS_ACCESS_KEY_ID=...
+AWS_SECRET_ACCESS_KEY=...
+RESTIC_PASSWORD=...
+AWS_DEFAULT_REGION=auto
+SMTP_SERVER=smtp.example.com
+SMTP_PORT=587
+SMTP_SECURITY=starttls
+SMTP_USER=backups@example.com
+SMTP_PASSWORD=...
+MAIL_TO=me@example.com,other@example.com
+MAIL_FROM=backups@example.com
+```
+
+Other keys in the file are ignored, and `init` names them.
+
 Before saving, `init` checks everything it can and prints ✔ or ✖ with a reason for each:
 
 - restic is installed and 0.16 or newer (if not, it prints the install command for your distro);
@@ -225,12 +244,35 @@ rbs3 adopt <profile> --tag OLD [--host OLD] [--yes]
 - `delete-profile` deletes the profile's settings, secrets, state, logs and cron jobs, after
   asking. The repository and its snapshots stay; save `RESTIC_PASSWORD` first if the profile
   holds your only copy.
-- `adopt` takes over snapshots made without rbs3 (by an older backup script, say). It lists the
+- `adopt` takes over snapshots in the repository that rbs3 did not make. It lists the
   snapshots that have tag `OLD` (and host `OLD`), asks, and tags them `rbs3` and
   `profile:<profile>`; snapshots that already belong to another rbs3 profile are left alone.
   From then on `restore` and `snapshots` include them, and the next
   backup's `forget` applies the profile's retention to them, which removes those it does not
   keep. It is locked and logged like a backup (`/var/log/resticbackups3/<profile>/adopt/`).
+
+## Example: Immich
+
+rbs3 has no app presets; [`examples/immich.toml`](examples/immich.toml) is a ready config for
+an [Immich](https://immich.app/) server run with docker compose. Set `sources` to Immich's
+`UPLOAD_LOCATION` (and the paths under it to match), then:
+
+```
+rbs3 init immich --env-file creds.env --config immich.toml
+rbs3 cronjob immich "0 4 * * *" --mail --silent
+```
+
+- It backs up the whole `UPLOAD_LOCATION` but `thumbs/` and `encoded-video/`, which Immich
+  makes again from the originals.
+- rbs3 runs no database dump. Keep Immich's own daily dump on (Administration > Settings >
+  Database Dump Settings, 02:00 by default) and back up after it, so the database is saved
+  before the files. `[freshness_check]` warns when the newest dump in `backups/` is more than
+  30 hours old; don't back up Postgres's data dir itself.
+- `rbs3 restore immich --test` restores `backups/` and `profile/`, checks that the newest dump
+  unpacks, and deletes them again: a cheap weekly job with `cronjob --restore-test`.
+- The comments at the end of the file walk through a full restore onto a new machine: restore
+  the files, recreate `thumbs/` and `encoded-video/` with their `.immich` marker files, start
+  Immich and pick the dump under "Restore from backup", then regenerate thumbnails and videos.
 
 ## Install
 

@@ -1,0 +1,78 @@
+# Example config.toml for an Immich server (docker compose), for `rbs3 init <profile> --config`.
+# Copy it, set the paths to your own, and check it with `rbs3 init`. Nothing in rbs3 is
+# Immich-specific: this file is only settings, plus the restore steps at the end as notes.
+#
+# Before you use it:
+# - In Immich, keep the automatic database dumps on (Administration > Settings > Database Dump
+#   Settings; by default daily at 02:00, 14 kept). rbs3 runs no dump itself: it backs up the
+#   dump files Immich writes to UPLOAD_LOCATION/backups/ and warns when the newest one is old.
+# - Schedule the backup after the dump, so the database is saved before the files, as Immich
+#   advises: `rbs3 cronjob <profile> "0 4 * * *" --mail --silent`.
+# - Do not back up DB_DATA_LOCATION (Postgres's own files): copied while Postgres runs they may
+#   not open. The dumps are the database backup.
+
+[backup]
+# UPLOAD_LOCATION from Immich's .env. It holds upload/, library/, profile/ (the originals),
+# backups/ (the database dumps), thumbs/ and encoded-video/.
+sources  = ["/srv/immich/library"]
+# thumbs/ and encoded-video/ are made by Immich from the originals and can be made again after
+# a restore (see the notes below). Remove these two from the list to back them up as well, for a
+# quicker restore at the cost of a bigger repository.
+exclude  = ["thumbs", "encoded-video"]
+exclude_caches = true
+one_file_system = false  # true if UPLOAD_LOCATION has mounts under it you do not want
+extra_args = []
+
+[retention]
+keep_daily   = 7
+keep_weekly  = 4
+keep_monthly = 6
+keep_yearly  = 0
+
+[maintenance]
+prune_interval_days = 7
+prune_weekday       = "sun"
+check_subset        = "5%"
+
+[freshness_check]
+# Immich's database dumps. With the daily dump at 02:00, the newest one is never more than about
+# a day old; 30 hours leaves room for a slow dump.
+glob      = "/srv/immich/library/backups/*.sql.gz"
+max_age_h = 30
+
+[report]
+timezone      = ""  # "" = system timezone
+log_keep_days = 30
+mail_on       = "always"
+
+[restore]
+# `rbs3 restore <profile> --test` restores these (relative to the source) plus the newest
+# database dump, checks that the dump unpacks, then deletes them. Both are small.
+test_include = ["backups", "profile"]
+max_age_h    = 30
+
+# --- Restoring Immich -------------------------------------------------------------------------
+#
+# On a new machine (Immich 2.5 or newer; older versions: see Immich's backup-and-restore docs):
+#
+# 1. Install Docker, then download Immich's docker-compose.yml and .env as for a new install,
+#    with the same UPLOAD_LOCATION as before. Do not start it yet.
+# 2. Install rbs3 and make the profile again with the same repository and RESTIC_PASSWORD:
+#      rbs3 init immich --env-file creds.env --config immich.toml
+# 3. Restore the files. UPLOAD_LOCATION does not exist yet, so they go back to the same path:
+#      rbs3 restore immich
+# 4. Make the two folders that were not backed up, each with the marker file Immich checks for
+#    at startup (without it the server does not start):
+#      cd /srv/immich/library
+#      sudo mkdir -p thumbs encoded-video
+#      sudo touch thumbs/.immich encoded-video/.immich
+# 5. Start Immich (`docker compose up -d`) and, on the welcome screen, choose "Restore from
+#    backup" and pick the newest dump from the list.
+# 6. Administration > Job Queues: run "Generate Thumbnails" and "Transcode Videos" for the
+#    missing assets. This takes a while; photos show again as their thumbnails are made.
+#
+# Into a running install (an old snapshot, say): stop Immich first. Restore puts the files in
+# /srv/immich/library-<4 letters>, because the original is not empty; compare it with the
+# original and swap them yourself. The snapshot's dumps are then in /srv/immich/library/backups/;
+# start Immich and restore the one you want with Administration > Maintenance > "Restore
+# database backup".

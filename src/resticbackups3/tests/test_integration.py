@@ -262,19 +262,19 @@ def test_restore_test_finds_a_dump_that_is_a_source_of_its_own(
 def test_adopt_status_and_doctor_end_to_end(
     values: dict[str, str], tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Snapshots made by plain restic (the pre-rbs3 script's way) become the profile's."""
+    """Snapshots made by plain restic, without rbs3, become the profile's."""
     src = tmp_path / "src"
     src.mkdir()
     (src / "a.txt").write_text("old")
     _init_profile(values, tmp_path, [src])
-    old = ["backup", "--tag", "immich", "--host", "oldvps", str(src)]
+    old = ["backup", "--tag", "manual", "--host", "host2", str(src)]
     assert restic.run(old, values, timeout=120).returncode in CLEAN_BACKUP
     no_tty = FakePrompter([], interactive=False)
-    assert cli.main(["adopt", "it", "--tag", "immich", "--host", "oldvps", "--yes"], no_tty) == 0
+    assert cli.main(["adopt", "it", "--tag", "manual", "--host", "host2", "--yes"], no_tty) == 0
     r = restic.run(["snapshots", "--json", "--tag", "rbs3,profile:it"], values, timeout=120)
     (snap,) = json.loads(r.stdout)
-    assert set(snap["tags"]) == {"immich", "rbs3", "profile:it"}
-    assert cli.main(["adopt", "it", "--tag", "immich", "--yes"], no_tty) == 0  # nothing left
+    assert set(snap["tags"]) == {"manual", "rbs3", "profile:it"}
+    assert cli.main(["adopt", "it", "--tag", "manual", "--yes"], no_tty) == 0  # nothing left
 
     assert cli.main(["backup", "it", "--silent"]) in CLEAN_BACKUP
     capsys.readouterr()

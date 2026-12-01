@@ -36,7 +36,7 @@ resticbackups3 = "resticbackups3.cli:main"
 rbs3 = "resticbackups3.cli:main"
 
 [tool.hatch.build.targets.sdist]
-include = ["src/resticbackups3", "README.md", "LICENSE", "CHANGELOG.md"]
+include = ["src/resticbackups3", "examples", "README.md", "LICENSE", "CHANGELOG.md"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/resticbackups3"]
