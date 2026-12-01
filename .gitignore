@@ -226,3 +226,6 @@ notes/
 
 # Local planning docs, never committed
 plan/
+
+# Claude Code local settings
+.claude/settings.local.json
