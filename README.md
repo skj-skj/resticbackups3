@@ -21,6 +21,7 @@ rbs3 cronjob <profile> "0 4 * * *" --mail --silent
 - [Restore](#restore)
 - [Run it from cron](#run-it-from-cron)
 - [Manage profiles](#manage-profiles)
+- [Adopt existing snapshots](#adopt-existing-snapshots)
 - [Example: Immich](#example-immich)
 - [Development](#development)
 - [License](#license)
@@ -270,9 +271,41 @@ rbs3 adopt <profile> --tag OLD [--host OLD] [--yes]
 - **status** and **list** are read-only, so they're safe to run during a backup.
 - **delete-profile** removes the profile's settings, secrets, state, logs and cron jobs. The
   repository and its snapshots are kept.
-- **adopt** takes over snapshots that rbs3 didn't make (matched by `--tag`, and `--host` if
-  given), so `restore` and retention include them. Note that the next backup's forget may remove
-  some of them under the profile's retention rules.
+- **adopt** takes over snapshots rbs3 didn't make. See
+  [Adopt existing snapshots](#adopt-existing-snapshots).
+
+## Adopt existing snapshots
+
+Already backing up to this repository with plain restic or another tool? `adopt` lets an rbs3
+profile take over those old snapshots, so you can restore from them and they age out under the
+profile's retention.
+
+```
+rbs3 adopt <profile> --tag OLD [--host OLD] [--yes]
+```
+
+For example, to take over the snapshots tagged `nightly` from the host `oldserver`:
+
+```
+rbs3 adopt myprofile --tag nightly --host oldserver
+```
+
+1. It lists the snapshots that have the tag `OLD` (and the host `OLD`, if given), newest first.
+2. It asks before changing anything (`--yes` skips the question).
+3. It adds the tags `rbs3` and `profile:<profile>` to them. Nothing is deleted.
+
+After that:
+
+- `rbs3 snapshots` and `rbs3 restore` include them.
+- **The next backup's forget applies the profile's `[retention]` to them**, and removes the ones
+  it doesn't keep. Check your retention settings first if you want to keep old snapshots.
+- Snapshots that already belong to another rbs3 profile are left alone, as are ones that
+  already belong to this profile.
+
+Create the profile with `rbs3 init` first, using the same repository and password. Like a
+backup, `adopt` locks the profile and writes a log to `/var/log/resticbackups3/<profile>/adopt/`.
+It exits `0` when done (including when there was nothing to adopt), `1` on failure, and `130`
+if you answer no.
 
 ## Example: Immich
 
