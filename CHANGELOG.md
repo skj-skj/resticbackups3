@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v0.8.2 (2026-12-01)
+
+### Bug Fixes
+
+- Explain rbs3 adopt in the README ([#11](https://github.com/skj-skj/resticbackups3/pull/11),
+  [`6a63344`](https://github.com/skj-skj/resticbackups3/commit/6a6334413a6a8df608d69ee79400d63e3e51e0b3))
+
+
 ## v0.8.1 (2026-12-01)
 
 ### Bug Fixes
