@@ -2,6 +2,15 @@
 
 <!-- version list -->
 
+## v0.8.0 (2026-12-01)
+
+### Features
+
+- Immich example config, generic SMTP keys only
+  ([#9](https://github.com/skj-skj/resticbackups3/pull/9),
+  [`39dba0e`](https://github.com/skj-skj/resticbackups3/commit/39dba0e6f98e82f98542117341cb14ef79fae5d8))
+
+
 ## v0.7.0 (2026-11-30)
 
 ### Features
