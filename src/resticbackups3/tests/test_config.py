@@ -309,3 +309,13 @@ def _rest_with_enter(current: config.Config) -> list[tuple[str, str | bool]]:
 )
 def test_prune_rule(interval: int, weekday: str, text: str) -> None:
     assert config.prune_rule(config.Maintenance(interval, weekday)) == text
+
+
+EXAMPLES = Path(__file__).resolve().parents[3] / "examples"
+
+
+@pytest.mark.skipif(not EXAMPLES.is_dir(), reason="examples/ is only in a source checkout")
+@pytest.mark.parametrize("name", ["immich.toml"])
+def test_examples_load(name: str) -> None:
+    cfg = config.load_file(EXAMPLES / name)
+    assert config.parse(tomllib.loads(config.render(cfg, "p"))) == cfg

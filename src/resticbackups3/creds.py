@@ -66,9 +66,6 @@ SMTP_REQUIRED = [k.name for k in KEYS if k.required and k.smtp]
 SECRET_NAMES = frozenset(k.name for k in KEYS if k.secret)
 DEFAULT_REGION = "auto"  # what R2 expects
 
-# The keys of the pre-rbs3 script's env file, mapped onto SMTP_* (Gmail only).
-_LEGACY_GMAIL = {"GMAIL_USER": "SMTP_USER", "GMAIL_APP_PASSWORD": "SMTP_PASSWORD"}
-
 _EMAIL_RE = re.compile(r"^[^@\s,]+@[^@\s,]+$")
 
 
@@ -85,14 +82,8 @@ class Gathered:
 
 def _from_env_file(path: Path, ignored: list[str]) -> dict[str, str]:
     raw = profile.read_env_file(path)
-    out = {k: v for k, v in raw.items() if k in BY_NAME}
-    if any(k in raw for k in _LEGACY_GMAIL) and "SMTP_SERVER" not in raw:
-        out.setdefault("SMTP_SERVER", "smtp.gmail.com")
-        for old, new in _LEGACY_GMAIL.items():
-            if old in raw:
-                out.setdefault(new, raw[old])
-    ignored.extend(sorted(k for k in raw if k not in BY_NAME and k not in _LEGACY_GMAIL))
-    return out
+    ignored.extend(sorted(k for k in raw if k not in BY_NAME))
+    return {k: v for k, v in raw.items() if k in BY_NAME}
 
 
 def _from_environment(environ: Mapping[str, str]) -> dict[str, str]:

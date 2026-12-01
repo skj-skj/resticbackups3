@@ -14,7 +14,7 @@ from resticbackups3.tests.test_backup import make_profile
 NO_TTY = FakePrompter([], interactive=False)
 
 
-def _snap(id_: str, hours_ago: float, tags: list[str], host: str = "oldvps") -> dict[str, object]:
+def _snap(id_: str, hours_ago: float, tags: list[str], host: str = "host2") -> dict[str, object]:
     at = datetime.now(UTC) - timedelta(hours=hours_ago)
     return {
         "id": id_ * 8,
@@ -51,7 +51,7 @@ def test_status(
     assert "Next prune" in out
     assert "backup  0 4 * * *; next " in out
     assert re.search(r"Size +3\.0 GiB", out)
-    assert re.search(r"Snapshots \(profile:demo\) +1\n +Latest +a1b2c3d4, .*, oldvps", out)
+    assert re.search(r"Snapshots \(profile:demo\) +1\n +Latest +a1b2c3d4, .*, host2", out)
     stats = next(c for c in fake_restic.calls if c["args"][0] == "stats")
     assert "--no-lock" in stats["args"]  # never waits for (or blocks) a running prune
 
@@ -116,24 +116,24 @@ def _tags(fake: FakeRestic) -> list[list[str]]:
 def test_adopt(tmp_path: Path, fake_restic: FakeRestic, capsys: pytest.CaptureFixture[str]) -> None:
     make_profile(tmp_path)
     snaps = [
-        _snap("aaaa1111", 48, ["immich"]),
-        _snap("bbbb2222", 24, ["immich"]),
-        _snap("cccc3333", 1, ["immich", "rbs3", "profile:demo"]),
+        _snap("aaaa1111", 48, ["manual"]),
+        _snap("bbbb2222", 24, ["manual"]),
+        _snap("cccc3333", 1, ["manual", "rbs3", "profile:demo"]),
     ]
     fake_restic.answer("snapshots", stdout=json.dumps(snaps))
     p = FakePrompter([("Tag these 2 snapshot(s) profile:demo?", True)])
-    rc = cli.main(["adopt", "demo", "--tag", "immich", "--host", "oldvps"], prompter=p)
+    rc = cli.main(["adopt", "demo", "--tag", "manual", "--host", "host2"], prompter=p)
     assert rc == 0
     p.done()
     listing = next(c["args"] for c in fake_restic.calls if c["args"][0] == "snapshots")
-    assert listing == ["snapshots", "--json", "--tag", "immich", "--host", "oldvps"]
+    assert listing == ["snapshots", "--json", "--tag", "manual", "--host", "host2"]
     (tag,) = _tags(fake_restic)
     assert tag == [
         *("tag", "--retry-lock", "2m", "--add", "rbs3", "--add", "profile:demo", "--"),
         *("aaaa1111" * 8, "bbbb2222" * 8),
     ]
     out = capsys.readouterr().out
-    assert "1 snapshot(s) with tag immich and host oldvps are already this profile's" in out
+    assert "1 snapshot(s) with tag manual and host host2 are already this profile's" in out
     assert "Adopted" in out
     assert list((tmp_path / "root/var/log/resticbackups3/demo/adopt").iterdir())
 
@@ -152,9 +152,9 @@ def test_adopt_leaves_another_profiles_snapshots_alone(
 
 def test_adopt_no_tags_nothing(tmp_path: Path, fake_restic: FakeRestic) -> None:
     make_profile(tmp_path)
-    fake_restic.answer("snapshots", stdout=json.dumps([_snap("aaaa1111", 1, ["immich"])]))
+    fake_restic.answer("snapshots", stdout=json.dumps([_snap("aaaa1111", 1, ["manual"])]))
     p = FakePrompter([("Tag these", False)])
-    assert cli.main(["adopt", "demo", "--tag", "immich"], prompter=p) == 130
+    assert cli.main(["adopt", "demo", "--tag", "manual"], prompter=p) == 130
     assert _tags(fake_restic) == []
 
 
@@ -163,20 +163,20 @@ def test_adopt_with_nothing_to_adopt(
 ) -> None:
     make_profile(tmp_path)
     fake_restic.answer("snapshots", stdout="[]")
-    assert cli.main(["adopt", "demo", "--tag", "immich", "--yes"], prompter=NO_TTY) == 0
-    assert "No snapshot with tag immich to adopt." in capsys.readouterr().out
+    assert cli.main(["adopt", "demo", "--tag", "manual", "--yes"], prompter=NO_TTY) == 0
+    assert "No snapshot with tag manual to adopt." in capsys.readouterr().out
     assert _tags(fake_restic) == []
 
 
 def test_adopt_a_failed_tag_fails(tmp_path: Path, fake_restic: FakeRestic) -> None:
     make_profile(tmp_path)
-    fake_restic.answer("snapshots", stdout=json.dumps([_snap("aaaa1111", 1, ["immich"])]))
+    fake_restic.answer("snapshots", stdout=json.dumps([_snap("aaaa1111", 1, ["manual"])]))
     fake_restic.answer("tag", rc=1, stderr="Fatal: unable to create lock\n")
-    assert cli.main(["adopt", "demo", "--tag", "immich", "--yes"], prompter=NO_TTY) == 1
+    assert cli.main(["adopt", "demo", "--tag", "manual", "--yes"], prompter=NO_TTY) == 1
 
 
 def test_adopt_needs_yes_without_a_terminal(tmp_path: Path) -> None:
     make_profile(tmp_path)
     with pytest.raises(SystemExit) as exc:
-        cli.main(["adopt", "demo", "--tag", "immich"], prompter=NO_TTY)
+        cli.main(["adopt", "demo", "--tag", "manual"], prompter=NO_TTY)
     assert exc.value.code == 2

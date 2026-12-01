@@ -9,7 +9,7 @@ from resticbackups3 import paths, profile
 from resticbackups3.errors import Rbs3Error
 
 
-@pytest.mark.parametrize("name", ["coolimmich", "a", "x1", "my-app_2", "a" * 32])
+@pytest.mark.parametrize("name", ["mycoolimmich", "a", "x1", "my-app_2", "a" * 32])
 def test_valid_names(name: str) -> None:
     assert profile.check_name(name) is None
 

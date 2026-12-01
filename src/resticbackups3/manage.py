@@ -62,7 +62,10 @@ def gather_creds(
             "prompts"
         )
     if gathered.ignored:
-        ui.info("Ignored keys rbs3 does not use: " + ", ".join(gathered.ignored))
+        ui.info(
+            "Ignored keys rbs3 does not use: " + ", ".join(gathered.ignored) + ". "
+            "Email reports take " + ", ".join(k.name for k in creds.KEYS if k.smtp) + "."
+        )
     if problems := creds.validate(gathered.values):
         raise Rbs3Error(bullet_list("credentials are not valid", problems))
     return creds.normalize(gathered.values)
