@@ -258,9 +258,11 @@ an [Immich](https://immich.app/) server run with docker compose. Set `sources` t
 `UPLOAD_LOCATION` (and the paths under it to match), then:
 
 ```
-rbs3 init immich --env-file creds.env --config immich.toml
-rbs3 cronjob immich "0 4 * * *" --mail --silent
+rbs3 init mycoolimmich --env-file creds.env --config immich.toml
+rbs3 cronjob mycoolimmich "0 4 * * *" --mail --silent
 ```
+
+`mycoolimmich` is only the profile's name; any name works.
 
 - It backs up the whole `UPLOAD_LOCATION` but `thumbs/` and `encoded-video/`, which Immich
   makes again from the originals.
@@ -268,8 +270,8 @@ rbs3 cronjob immich "0 4 * * *" --mail --silent
   Database Dump Settings, 02:00 by default) and back up after it, so the database is saved
   before the files. `[freshness_check]` warns when the newest dump in `backups/` is more than
   30 hours old; don't back up Postgres's data dir itself.
-- `rbs3 restore immich --test` restores `backups/` and `profile/`, checks that the newest dump
-  unpacks, and deletes them again: a cheap weekly job with `cronjob --restore-test`.
+- `rbs3 restore mycoolimmich --test` restores `backups/` and `profile/`, checks that the newest
+  dump unpacks, and deletes them again: a cheap weekly job with `cronjob --restore-test`.
 - The comments at the end of the file walk through a full restore onto a new machine: restore
   the files, recreate `thumbs/` and `encoded-video/` with their `.immich` marker files, start
   Immich and pick the dump under "Restore from backup", then regenerate thumbnails and videos.

@@ -57,10 +57,11 @@ max_age_h    = 30
 #
 # 1. Install Docker, then download Immich's docker-compose.yml and .env as for a new install,
 #    with the same UPLOAD_LOCATION as before. Do not start it yet.
-# 2. Install rbs3 and make the profile again with the same repository and RESTIC_PASSWORD:
-#      rbs3 init immich --env-file creds.env --config immich.toml
+# 2. Install rbs3 and make the profile again with the same repository and RESTIC_PASSWORD
+#    (mycoolimmich is only the profile's name):
+#      rbs3 init mycoolimmich --env-file creds.env --config immich.toml
 # 3. Restore the files. UPLOAD_LOCATION does not exist yet, so they go back to the same path:
-#      rbs3 restore immich
+#      rbs3 restore mycoolimmich
 # 4. Make the two folders that were not backed up, each with the marker file Immich checks for
 #    at startup (without it the server does not start):
 #      cd /srv/immich/library
